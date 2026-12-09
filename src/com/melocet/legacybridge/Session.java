@@ -113,6 +113,7 @@ final class Session implements Runnable {
         // keep the colors when they fit, else plain
         String colored = s.motd().replace("\0", "");
         String line = colored.length() <= 60 ? colored : motd;
+        if (!bridge.legacyMotd.isBlank()) line = bridge.legacyMotd.replace("\0", "");
         String reply = "§1\0" + answer + "\0" + "1.5.2-26.4" + "\0" + line + "\0" + s.online() + "\0" + s.max();
         writeKick(reply);
     }

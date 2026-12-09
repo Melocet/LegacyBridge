@@ -29,6 +29,7 @@ public final class LegacyBridge {
     final Path pendingDir;
     final boolean onlineMode;
     final int maxPlayers;
+    final String legacyMotd;
     final Status status;
 
     LegacyBridge(Properties p) {
@@ -40,6 +41,9 @@ public final class LegacyBridge {
         pendingDir = Path.of(p.getProperty("pending-dir", "legacy-pending"));
         onlineMode = Boolean.parseBoolean(p.getProperty("online-mode", "true"));
         maxPlayers = Integer.parseInt(p.getProperty("max-players", "2027"));
+        // pre-1.7 server lists show one short line, without the newer symbols (★ ❄ ⚔ draw as "?"):
+        // empty = take the proxy's MOTD
+        legacyMotd = p.getProperty("legacy-motd", "§6§lSplitCraft §r§7- §aBase Build §7& §bCreative");
         status = new Status(this);
     }
 
