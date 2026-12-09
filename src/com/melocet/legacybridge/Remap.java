@@ -148,4 +148,112 @@ final class Remap {
         }
         return id << 16 | (damage & 0xFFFF);
     }
+
+    // ---- 1.3.x and older (protocols 39/29/23/22): applied on top of the 1.4.2 result ----
+
+    /** Ids below 95 that {@link #blockOld} changes (the chunk fast path must not skip them). */
+    static boolean touchedOld(int id) { return id == 5 || id == 6 || id == 17 || id == 18 || id == 24 || id == 44 || id == 53 || id == 67; }
+
+    /** A 1.4.2 block (id << 4 | meta) as 1.3.x (39), 1.2.5 (29), 1.1 (23) or 1.0 (22) draws it. */
+    static int blockOld(int r, int cp) {
+        int id = r >> 4, meta = r & 15;
+        switch (id) {   // 1.4.2 blocks
+            case 137: id = 7; meta = 0; break;                                // command block -> bedrock
+            case 138: id = 20; meta = 0; break;                               // beacon -> glass
+            case 139: id = 85; meta = 0; break;                               // wall -> fence
+            case 140:                                                         // flower pot -> the plant in it
+                switch (meta) {
+                    case 1 -> { id = 38; meta = 0; } case 2 -> { id = 37; meta = 0; }
+                    case 3, 4, 5, 6 -> { id = 6; meta -= 3; }
+                    case 7 -> { id = 40; meta = 0; } case 8 -> { id = 39; meta = 0; } case 9 -> { id = 81; meta = 0; }
+                    case 10 -> { id = 32; meta = 0; } case 11 -> { id = 31; meta = 2; }
+                    default -> { id = 0; meta = 0; }
+                }
+                break;
+            case 141: case 142: id = 59; break;                               // carrots, potatoes -> wheat
+            case 143: id = 77; break;                                         // wooden button -> stone button
+            case 144: id = 0; meta = 0; break;                                // skull
+            case 145: id = 42; meta = 0; break;                               // anvil -> iron block
+            default:
+        }
+        if (cp < 39) {   // 1.3 blocks
+            switch (id) {
+                case 125: id = 5; meta &= 3; break;                           // double wooden slab -> planks
+                case 126: id = 44; meta = 2; break;                           // wooden slab -> old wooden stone slab
+                case 127: case 131: case 132: id = 0; meta = 0; break;        // cocoa, tripwire
+                case 128: case 134: case 135: case 136: id = 53; meta &= 3; break;   // new stairs -> oak stairs
+                case 129: id = 56; meta = 0; break;                           // emerald ore -> diamond ore
+                case 130: id = 54; break;                                     // ender chest -> chest
+                case 133: id = 35; meta = 5; break;                           // emerald block -> lime wool
+                case 53: case 67: case 108: case 109: case 114: meta &= 3; break;   // no upside-down stairs
+                case 44: meta &= 7; break;                                    // no top-half slabs
+                case 17: meta &= 3; break;                                    // no log orientation
+                default:
+            }
+        }
+        if (cp < 29) {   // 1.2 blocks
+            switch (id) {
+                case 5: case 24: meta = 0; break;                             // wood planks, sandstone kinds
+                case 6: if ((meta & 3) == 3) meta &= 8; break;                // jungle sapling
+                case 17: if (meta == 3) meta = 0; break;                      // jungle log
+                case 18: if ((meta & 3) == 3) meta &= 12; break;              // jungle leaves
+                case 98: if (meta == 3) meta = 0; break;                      // chiseled stone bricks
+                case 123: id = 35; meta = 12; break;                          // redstone lamp -> brown wool / glowstone
+                case 124: id = 89; meta = 0; break;
+                default:
+            }
+        }
+        return id << 4 | (meta & 15);
+    }
+
+    /** A 1.4.2 item (id << 16 | damage) as 1.3.x and older know it. */
+    static int itemOld(int r, int cp) {
+        int id = r >>> 16, damage = r & 0xFFFF;
+        if (id > 0 && id < 256) {
+            if (id == 131 && cp < 39) return 69 << 16;                       // tripwire hook -> lever
+            if (id == 123 && cp < 29) return 89 << 16;                       // redstone lamp -> glowstone
+            int b = blockOld(id << 4 | (damage & 15), cp);
+            if (b >> 4 == 0) return 1 << 16;                                  // no block item left: stone
+            return (b >> 4) << 16 | (b & 15);
+        }
+        switch (id) {   // 1.4.2 items
+            case 389: id = 321; damage = 0; break;                            // item frame -> painting
+            case 390: id = 336; damage = 0; break;                            // flower pot -> brick
+            case 391: case 392: id = 260; damage = 0; break;                  // carrot, potato -> apple
+            case 393: id = 297; damage = 0; break;                            // baked potato -> bread
+            case 394: id = 375; damage = 0; break;                            // poisonous potato -> spider eye
+            case 395: id = 358; damage = 0; break;                            // empty map -> map
+            case 396: id = 322; damage = 0; break;                            // golden carrot -> golden apple
+            case 397: id = damage <= 1 ? 352 : 86; damage = 0; break;         // skulls -> bone / pumpkin
+            case 398: id = 346; break;                                        // carrot on a stick -> fishing rod
+            case 399: id = 264; damage = 0; break;                            // nether star -> diamond
+            case 400: id = 357; damage = 0; break;                            // pumpkin pie -> cookie
+            case 383: if (damage == 65) damage = 93; else if (damage == 66) damage = 120; break;   // bat, witch eggs
+            default:
+        }
+        if (cp < 39) {   // 1.3 items
+            switch (id) {
+                case 322: damage = 0; break;                                  // enchanted golden apple
+                case 386: case 387: id = 340; damage = 0; break;              // book and quill, written book -> book
+                case 388: id = 351; damage = 10; break;                       // emerald -> lime dye
+                default:
+            }
+        }
+        if (cp < 29) {   // 1.2 items
+            switch (id) {
+                case 384: id = 374; damage = 0; break;                        // bottle o' enchanting -> glass bottle
+                case 385: id = 263; damage = 0; break;                        // fire charge -> coal
+                case 383: if (damage == 98) damage = 95; break;               // ocelot egg -> wolf egg
+                default:
+            }
+        }
+        if (cp < 23 && id == 383) { id = 344; damage = 0; }                   // 1.0: no spawn eggs
+        return id << 16 | (damage & 0xFFFF);
+    }
+
+    /** 1.2.5 and older send a slot's NBT only after these (damageable) items. */
+    static boolean oldNbt(int id) {
+        return (id >= 256 && id <= 259) || id == 261 || (id >= 267 && id <= 279) || (id >= 283 && id <= 286)
+                || (id >= 290 && id <= 294) || (id >= 298 && id <= 317) || id == 346 || id == 359;
+    }
 }

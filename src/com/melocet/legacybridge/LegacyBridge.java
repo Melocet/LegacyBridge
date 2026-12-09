@@ -30,6 +30,8 @@ public final class LegacyBridge {
     final boolean onlineMode;
     final int maxPlayers;
     final String legacyMotd;
+    /** 1.0/1.1 clients colour grass and pick rain or snow from a world seed the modern stream lacks. */
+    final long legacySeed;
     final Status status;
 
     LegacyBridge(Properties p) {
@@ -44,6 +46,7 @@ public final class LegacyBridge {
         // pre-1.7 server lists show one short line, without the newer symbols (★ ❄ ⚔ draw as "?"):
         // empty = take the proxy's MOTD
         legacyMotd = p.getProperty("legacy-motd", "§6§lSplitCraft §r§7- §aBase Build §7& §bCreative");
+        legacySeed = Long.parseLong(p.getProperty("legacy-seed", "0").trim());
         status = new Status(this);
     }
 

@@ -45,6 +45,9 @@ final class Translator {
     private final boolean sixTwo;
     /** The client's protocol; 47/49/51 are 1.4.2/1.4.5/1.4.7: no particles, scoreboard or 1.5 blocks. */
     private final int proto;
+    /** The client's real protocol: below 47 (1.3.2 down to 1.0) we write 1.4.2 and {@link Down} rewrites it. */
+    private final int cp;
+    private volatile float lastFly = 0.05f, lastWalk = 0.1f;
     private final boolean four;
     /** 1.4.2-1.4.5: short spawn-object packet, dropped items as 0x15, chunks always carry sky light, no S->C held slot. */
     private final boolean fourOld;
@@ -60,7 +63,8 @@ final class Translator {
         this.up = up;
         this.six = client.protocol >= 73;
         this.sixTwo = client.protocol >= 74;
-        this.proto = client.protocol;
+        this.cp = client.protocol;
+        this.proto = Math.max(47, cp);
         this.four = proto < 61;
         this.fourOld = proto < 51;
     }
@@ -86,8 +90,17 @@ final class Translator {
 
     private static Buf.Out pk(int id) { return new Buf.Out().byt(id); }
 
-    private int blk(int id, int meta) { int r = Remap.block(id, meta, six); return four ? Remap.block14(r, proto) : r; }
-    private int itm(int id, int damage) { int r = Remap.item(id, damage, six); return four ? Remap.item14(r, proto) : r; }
+    private int blk(int id, int meta) {
+        int r = Remap.block(id, meta, six);
+        if (four) r = Remap.block14(r, proto);
+        return cp < 47 ? Remap.blockOld(r, cp) : r;
+    }
+
+    private int itm(int id, int damage) {
+        int r = Remap.item(id, damage, six);
+        if (four) r = Remap.item14(r, proto);
+        return cp < 47 ? Remap.itemOld(r, cp) : r;
+    }
 
     /** One 1.7.2 play packet as 1.5.2 bytes, or null to drop it. */
     private byte[] toClient(int id, Buf b) throws Exception {
@@ -309,7 +322,7 @@ final class Translator {
             case 0x36: return sixTwo ? pk(0x85).byt(0).int32(b.readInt()).int32(b.readInt()).int32(b.readInt()).done() : null;   // up to 1.6.1 the client opens it itself
             case 0x37: return null;                                             // statistics
             case 0x38: return pk(0xC9).str16(cut(b.readString(), 16)).bool(b.readBool()).shrt(b.readShort()).done();
-            case 0x39: { int flags = b.readByte(); float fly = b.readFloat(), walk = b.readFloat();
+            case 0x39: { int flags = b.readByte(); float fly = b.readFloat(), walk = b.readFloat(); lastFly = fly; lastWalk = walk;
                 if (six) return pk(0xCA).byt(flags).flt(fly).flt(walk).done();
                 return pk(0xCA).byt(flags).byt(Math.min(127, Math.round(fly * 255))).byt(Math.min(127, Math.round(walk * 255))).done(); }   // signed bytes in 1.5.2
             case 0x3A: { int n = b.readVarInt(); StringBuilder sb = new StringBuilder();
@@ -613,7 +626,7 @@ final class Translator {
                 int id = col[idBase + i] & 0xFF;
                 if (addBase >= 0) id |= nibble(col, addBase, i) << 8;
                 int meta = nibble(col, metaBase, i);
-                if (id < 95 && id != 3 && id != 5 && id != 6 && id != 12 && id != 38 && !(four && (id == 23 || id == 43 || id == 44))) continue;   // fast path: most blocks unchanged
+                if (id < 95 && id != 3 && id != 5 && id != 6 && id != 12 && id != 38 && !(four && (id == 23 || id == 43 || id == 44)) && !(cp < 47 && Remap.touchedOld(id))) continue;   // fast path: most blocks unchanged
                 int r = blk(id, meta);
                 col[idBase + i] = (byte) (r >> 4);
                 if (addBase >= 0) setNibble(col, addBase, i, 0);
@@ -699,13 +712,16 @@ final class Translator {
                 case 0x0F -> { int px = in.readInt(), py = in.readUnsignedByte(), pz = in.readInt(), dir = in.readUnsignedByte();
                     if (dir == 255) dbg("use item in air at " + px + "," + py + "," + pz);
                     Buf.Out o = new Buf.Out().int32(px).byt(py).int32(pz).byt(dir);
-                    clientSlot(in, o); o.byt(in.readUnsignedByte()).byt(in.readUnsignedByte()).byt(in.readUnsignedByte());
+                    clientSlot(in, o);
+                    if (cp <= 29) { int c = dir == 255 ? 0 : 8; o.byt(c).byt(c).byt(c); }   // 1.2.5 and older: no cursor, use the block centre
+                    else o.byt(in.readUnsignedByte()).byt(in.readUnsignedByte()).byt(in.readUnsignedByte());
                     up.send(0x08, o.done()); }
                 case 0x10 -> { int slot = in.readShort(); heldSlot = slot; up.send(0x09, new Buf.Out().shrt(slot).done()); }
                 case 0x12 -> up.send(0x0A, new Buf.Out().int32(in.readInt()).byt(in.readByte()).done());
                 case 0x13 -> { int eid = in.readInt(); int action = in.readByte(); int jump = six ? in.readInt() : 0;
                     if (action >= 1 && action <= (six ? 7 : 5)) up.send(0x0B, new Buf.Out().int32(eid).byt(action).int32(jump).done()); }
-                case 0x1B -> { if (!six) throw new IOException("0x1b from a 1.5 client");
+                case 0x1B -> { if (cp == 22) { Buf.readFully(in, 18); break; }        // 1.0's unused position packet
+                    if (!six) throw new IOException("0x1b from a 1.5 client");
                     up.send(0x0C, new Buf.Out().flt(in.readFloat()).flt(in.readFloat()).bool(in.readBoolean()).bool(in.readBoolean()).done()); }
                 case 0x65 -> up.send(0x0D, new Buf.Out().byt(in.readByte()).done());
                 case 0x66 -> { Buf.Out o = new Buf.Out().byt(in.readByte()).shrt(in.readShort()).byt(in.readByte()).shrt(in.readShort()).byt(in.readByte());
@@ -716,42 +732,53 @@ final class Translator {
                 case 0x82 -> { Buf.Out o = new Buf.Out().int32(in.readInt()).shrt(in.readShort()).int32(in.readInt());
                     for (int i = 0; i < 4; i++) o.str(Buf.readStr16(in, 64));
                     up.send(0x12, o.done()); }
-                case 0xCA -> { int flags = in.readByte();
+                case 0xCA -> { if (cp <= 29) {   // 1.2.5: invulnerable, flying, may fly, creative
+                        int f = (in.readBoolean() ? 1 : 0) | (in.readBoolean() ? 2 : 0) | (in.readBoolean() ? 4 : 0) | (in.readBoolean() ? 8 : 0);
+                        up.send(0x13, new Buf.Out().byt(f).flt(lastFly).flt(lastWalk).done()); break; }
+                    int flags = in.readByte();
                     if (six) { up.send(0x13, new Buf.Out().byt(flags).flt(in.readFloat()).flt(in.readFloat()).done()); break; }
                     int fly = in.readUnsignedByte(), walk = in.readUnsignedByte();
                     up.send(0x13, new Buf.Out().byt(flags).flt(fly / 255f).flt(walk / 255f).done()); }
                 case 0xCB -> up.send(0x14, new Buf.Out().str(Buf.readStr16(in, 256)).done());
-                case 0xCC -> { String locale = Buf.readStr16(in, 16); int view = in.readByte(), chat = in.readByte(), diff = in.readByte(); boolean cape = in.readBoolean();
+                case 0xCC -> { String locale = Buf.readStr16(in, 16); int view = in.readByte(), chat = in.readByte(), diff = in.readByte(); boolean cape = cp == 39 || in.readBoolean();   // 1.3: no cape flag
                     int chunks = switch (view) { case 0 -> 16; case 1 -> 8; case 2 -> 4; default -> 2; };
                     up.send(0x15, new Buf.Out().str(locale).byt(chunks).byt(chat & 7).bool((chat & 8) != 0).byt(diff).bool(cape).done()); }
                 case 0xCD -> { int st = in.readByte(); dbg("client status " + st);
-                    if (st == 1) {
-                        up.send(0x16, new Buf.Out().varInt(0).done());
-                        if (lastHealth > 0) {
-                            // the server already respawned us: close 1.5.2's death screen ourselves
-                            // (a respawn into the same dimension keeps the world, then health and position)
-                            dbg("respawn clicked while alive: fixing the client");
-                            client.send(pk(0x09).int32(dimension).byt(2).byt(lastGameMode > 2 ? 2 : lastGameMode).shrt(256).str16("default").done());
-                            client.send(pk(0x08).shrt(Math.max(1, Math.round(lastHealth))).shrt(lastFood).flt(lastSat).done());
-                            if (!Double.isNaN(lastX)) client.send(pk(0x0D).dbl(lastX).dbl(lastEye).dbl(lastEye - 1.62).dbl(lastZ).flt(0).flt(0).bool(false).done());
-                        }
-                    } }
+                    if (st == 1) respawnClicked(); }
+                case 0x09 -> { if (cp <= 29) {   // 1.2.5 and older ask to respawn with a respawn packet
+                        if (cp == 29) { in.readInt(); in.readByte(); in.readByte(); in.readShort(); Buf.readStr16(in, 32); }
+                        else { in.readByte(); in.readByte(); in.readByte(); in.readShort(); in.readLong(); if (cp == 23) Buf.readStr16(in, 32); }
+                        respawnClicked(); break; }
+                    in.readInt(); in.readByte(); in.readByte(); in.readShort(); Buf.readStr16(in, 32); }
                 case 0xFA -> clientPlugin(Buf.readStr16(in, 32), in);
                 case 0xFF -> { Buf.readStr16(in, 256); return; }
                 case 0xFE -> in.readByte();
                 case 0x01 -> { in.readInt(); Buf.readStr16(in, 32); in.readByte(); in.readByte(); in.readByte(); in.readByte(); in.readByte(); }
-                case 0x09 -> { in.readInt(); in.readByte(); in.readByte(); in.readShort(); Buf.readStr16(in, 32); }
                 default -> throw new IOException("unknown packet 0x" + Integer.toHexString(id) + " from " + client.name);
             }
         }
     }
 
-    /** A slot from the client; same layout in 1.7.2. */
-    private static void clientSlot(DataInputStream in, Buf.Out o) throws IOException {
+    /** The client asked to respawn (0xCD 1, or 0x09 from 1.2.5 and older). */
+    private void respawnClicked() throws IOException {
+        up.send(0x16, new Buf.Out().varInt(0).done());
+        if (lastHealth > 0) {
+            // the server already respawned us: close 1.5.2's death screen ourselves
+            // (a respawn into the same dimension keeps the world, then health and position)
+            dbg("respawn clicked while alive: fixing the client");
+            client.send(pk(0x09).int32(dimension).byt(2).byt(lastGameMode > 2 ? 2 : lastGameMode).shrt(256).str16("default").done());
+            client.send(pk(0x08).shrt(Math.max(1, Math.round(lastHealth))).shrt(lastFood).flt(lastSat).done());
+            if (!Double.isNaN(lastX)) client.send(pk(0x0D).dbl(lastX).dbl(lastEye).dbl(lastEye - 1.62).dbl(lastZ).flt(0).flt(0).bool(false).done());
+        }
+    }
+
+    /** A slot from the client; same layout in 1.7.2 (1.2.5 and older: NBT only after damageable items). */
+    private void clientSlot(DataInputStream in, Buf.Out o) throws IOException {
         int id = in.readShort();
         o.shrt(id);
         if (id < 0) return;
         o.byt(in.readByte()).shrt(in.readShort());
+        if (cp <= 29 && !Remap.oldNbt(id)) { o.shrt(-1); return; }
         int nbt = in.readShort();
         o.shrt(nbt);
         if (nbt > 0) o.bytes(Buf.readFully(in, nbt));

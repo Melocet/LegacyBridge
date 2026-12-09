@@ -88,6 +88,36 @@ final class Nbt {
         }
     }
 
+    /** The mob a spawner shows (EntityId), or null. */
+    static String spawnerMob(byte[] gz) {
+        try {
+            @SuppressWarnings("unchecked") Map<String, Tag> c = (Map<String, Tag>) ((Tag) read(gz)[1]).value();
+            Tag t = c.get("EntityId");
+            return t != null && t.type() == 8 ? (String) t.value() : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Item NBT without the enchantments min..max (1.0 has no bow enchantments); the same bytes when there are none. */
+    @SuppressWarnings("unchecked")
+    static byte[] stripEnchantments(byte[] gz, int min, int max) {
+        try {
+            Object[] root = read(gz);
+            Map<String, Tag> c = (Map<String, Tag>) ((Tag) root[1]).value();
+            Tag ench = c.get("ench");
+            if (ench == null || ench.type() != 9) return gz;
+            List<Object> l = (List<Object>) ((Object[]) ench.value())[1];
+            boolean changed = l.removeIf(o -> o instanceof Map<?, ?> m && m.get("id") instanceof Tag t
+                    && t.value() instanceof Number n && n.intValue() >= min && n.intValue() <= max);
+            if (!changed) return gz;
+            if (l.isEmpty()) c.remove("ench");
+            return c.isEmpty() ? null : write((String) root[0], (Tag) root[1]);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private static String nameOf(Tag compound) {
         Tag n = ((Map<String, Tag>) compound.value()).get("Name");

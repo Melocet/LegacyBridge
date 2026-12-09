@@ -53,6 +53,15 @@ final class Buf {
         return s;
     }
 
+    /** A pre-1.7 string: short length, then UTF-16 chars. */
+    String readStr16() throws IOException {
+        int n = readShort();
+        if (n < 0) throw new IOException("negative string length");
+        char[] c = new char[n];
+        for (int i = 0; i < n; i++) c[i] = (char) readShort();
+        return new String(c);
+    }
+
     byte[] readBytes(int n) throws IOException { need(n); byte[] b = Arrays.copyOfRange(data, pos, pos + n); pos += n; return b; }
     byte[] readRest() { byte[] b = Arrays.copyOfRange(data, pos, data.length); pos = data.length; return b; }
 
