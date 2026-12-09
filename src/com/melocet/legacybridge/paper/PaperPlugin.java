@@ -38,6 +38,9 @@ import java.util.List;
  */
 public final class PaperPlugin extends JavaPlugin implements Listener, Platform {
 
+    /** Old players' boats, which their game can't move on a 1.9+ server. */
+    private final Boats boats = new Boats();
+
     private static final Key GATE = Key.key("legacybridge", "gate");
 
     private volatile LegacyBridge bridge;
@@ -84,6 +87,7 @@ public final class PaperPlugin extends JavaPlugin implements Listener, Platform 
         }
         bridge = b;
         Bukkit.getPluginManager().registerEvents(this, this);
+        if (config.bool("drive-boats", true)) Bukkit.getScheduler().runTaskTimer(this, () -> boats.tick(Bukkit.getOnlinePlayers()), 1, 1);
         b.start();
         getLogger().info("Old clients (" + b.versions() + ") can join on the server port");
     }
@@ -125,8 +129,14 @@ public final class PaperPlugin extends JavaPlugin implements Listener, Platform 
         e.setServerHostname(Handoff.cleanHost(raw));
         e.setSocketAddressHostname(t.ip());
         e.setUniqueId(t.uuid());
+        boats.old.add(t.uuid());
         e.setPropertiesJson(t.propertiesJson());
         e.setCancelled(false);
+    }
+
+    @EventHandler
+    public void onQuit(org.bukkit.event.player.PlayerQuitEvent e) {
+        boats.forget(e.getPlayer().getUniqueId());
     }
 
     // ---- Platform ----

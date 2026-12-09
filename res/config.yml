@@ -35,5 +35,9 @@ messages:
   invalid-name: "Invalid username"
   server-unreachable: "&cCouldn't reach the server, please try again."
 
+# Paper only: let the server move old players' boats. Since 1.9 a boat is moved by its rider's
+# game, which old clients can't do, so without this their boats don't move.
+drive-boats: true
+
 # Log every packet the bridge can't translate (noisy).
 debug: false
