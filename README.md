@@ -4,6 +4,8 @@ Lets **Minecraft 1.4.2 to 1.6.4** clients join a modern server. One plugin, for 
 
 Old players use the normal server address and port. There is no extra port, no mod and no client download: a stock 1.5.2 or 1.6.4 launcher profile just connects.
 
+> **For the most stable game, keep play between y=0 and y=255.** Old clients only know that range. Put a bedrock floor at y=0 so nobody goes below it, and don't let players build or fly above 255. Then old and new players see the same world and old players run into no problems. Ideal for minigame servers and lobbies. [More below](#best-results-keep-play-between-y0-and-y255).
+
 | Version | Protocol |
 | ------- | -------- |
 | 1.4.2   | 47       |
