@@ -13,15 +13,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
-import java.net.Socket;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.SecureRandom;
 import java.util.Arrays;
-import java.util.List;
 import java.util.UUID;
 import java.util.logging.Level;
 
@@ -32,12 +27,6 @@ import java.util.logging.Level;
 final class Session implements Runnable {
 
     static final int PROTOCOL_1_5_2 = 61;
-    /** Old protocols the bridge speaks: 1.0 up to 1.6.4. */
-    static final java.util.Map<Integer, String> SUPPORTED = java.util.Map.ofEntries(
-            java.util.Map.entry(22, "1.0"), java.util.Map.entry(23, "1.1"), java.util.Map.entry(29, "1.2.5"), java.util.Map.entry(39, "1.3.2"),
-            java.util.Map.entry(47, "1.4.2"), java.util.Map.entry(49, "1.4.5"), java.util.Map.entry(51, "1.4.7"), java.util.Map.entry(61, "1.5.2"),
-            java.util.Map.entry(73, "1.6.1"), java.util.Map.entry(74, "1.6.2"), java.util.Map.entry(78, "1.6.4"));
-    static final String RANGE = "1.0-26.4";
     /** 1.3 and older: the 1.4.2 stream rewritten for them; null for newer clients. */
     private Down down;
     /**
@@ -63,39 +52,36 @@ final class Session implements Runnable {
     }
 
     private final LegacyBridge bridge;
-    private final Socket socket;
-    private String ip;
+    private final Conn conn;
+    private final String ip;
+    /** The address the player typed (1.2.5 and newer send it), for the server's forced hosts. */
+    private String typedHost = "";
+    private int typedPort = 25565;
     DataInputStream in;
     private InputStream rawBuffered;
     DataOutputStream out;
     private Upstream up;
     String name = "?";
 
-    Session(LegacyBridge bridge, Socket socket) {
+    Session(LegacyBridge bridge, Conn conn) {
         this.bridge = bridge;
-        this.socket = socket;
-        this.ip = ((InetSocketAddress) socket.getRemoteSocketAddress()).getAddress().getHostAddress();
+        this.conn = conn;
+        this.ip = conn.ip();
     }
 
     @Override
     public void run() {
         try {
-            socket.setTcpNoDelay(true);
-            socket.setSoTimeout(30_000);
-            rawBuffered = new BufferedInputStream(socket.getInputStream());
+            conn.readTimeout(30_000);
+            rawBuffered = new BufferedInputStream(conn.in());
             in = new DataInputStream(rawBuffered);
-            out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
+            out = new DataOutputStream(new BufferedOutputStream(conn.out()));
             int id = in.readUnsignedByte();
-            // SplitNet's gate on the proxy port hands old clients over with a preamble: 0x00 + their IP
-            if (id == 0x00 && socket.getInetAddress().isLoopbackAddress()) {
-                ip = Buf.readStr16(in, 64);
-                id = in.readUnsignedByte();
-            }
             if (id == 0xFE) { ping(); return; }
-            if (id != 0x02) { kick("Please use Minecraft 1.0 or newer."); return; }
+            if (id != 0x02) { kick(bridge.msgUnsupported); return; }
             login();
         } catch (IOException e) {
-            LegacyBridge.LOG.fine(ip + " " + name + ": " + e);
+            LegacyBridge.fine(ip + " " + name + ": " + e);
         } catch (Exception e) {
             LegacyBridge.LOG.log(Level.WARNING, ip + " " + name + ": " + e, e);
             try { kick("Bridge error: " + e.getClass().getSimpleName()); } catch (IOException ignored) {}
@@ -110,7 +96,7 @@ final class Session implements Runnable {
         int clientProto = PROTOCOL_1_5_2;
         int first;
         try {
-            socket.setSoTimeout(300);
+            conn.readTimeout(300);
             first = in.read();
         } catch (java.net.SocketTimeoutException e) {
             first = -2;
@@ -128,7 +114,7 @@ final class Session implements Runnable {
         }
         // answer with the client's own protocol when we speak it, so its list shows the server as compatible
         if (clientProto == PROTOCOL_1_5_2) clientProto = LAST_PROTOCOL.getOrDefault(ip, PROTOCOL_1_5_2);
-        int answer = SUPPORTED.containsKey(clientProto) ? clientProto : PROTOCOL_1_5_2;
+        int answer = bridge.allowed(clientProto) ? clientProto : bridge.allowed(PROTOCOL_1_5_2) || bridge.allowed.isEmpty() ? PROTOCOL_1_5_2 : bridge.allowed.keySet().iterator().next();
         Status s = bridge.status;
         String motd = Chat.strip(s.motd()).replace("\0", "");
         if (motd.length() > 60) motd = motd.substring(0, 60);
@@ -136,7 +122,7 @@ final class Session implements Runnable {
         String colored = s.motd().replace("\0", "");
         String line = colored.length() <= 60 ? colored : motd;
         if (!bridge.legacyMotd.isBlank()) line = bridge.legacyMotd.replace("\0", "");
-        String reply = "§1\0" + answer + "\0" + RANGE + "\0" + line + "\0" + s.online() + "\0" + s.max();
+        String reply = "§1\0" + answer + "\0" + bridge.versionName + "\0" + line + "\0" + s.online() + "\0" + s.max();
         writeKick(reply);
     }
 
@@ -153,17 +139,18 @@ final class Session implements Runnable {
         protocol = in.readUnsignedByte();
         if (protocol == 0) { oldLogin(); return; }                               // a string length: 1.2.5 and older
         name = Buf.readStr16(in, 16);
-        Buf.readStr16(in, 255); // host the player typed
-        in.readInt();           // port
-        if (!SUPPORTED.containsKey(protocol)) {
-            kick(protocol < 39 ? "Outdated client! Please use 1.0 or newer" : "Please use 1.0, 1.1, 1.2.5, 1.3.2, 1.4.2, 1.4.5, 1.4.7, 1.5.2, 1.6.x or 1.7 and newer");
+        typedHost = Buf.readStr16(in, 255);
+        typedPort = in.readInt();
+        if (!bridge.allowed(protocol)) {
+            kick(bridge.allowed.isEmpty() || protocol < bridge.allowed.keySet().iterator().next() ? bridge.msgOutdated : bridge.msgUnsupported);
             return;
         }
         if (protocol >= 47 && protocol < 73) LAST_PROTOCOL.put(ip, protocol);
-        if (!name.matches("[A-Za-z0-9_]{1,16}")) { kick("Invalid username"); return; }
+        if (!name.matches("[A-Za-z0-9_]{1,16}")) { kick(bridge.msgInvalidName); return; }
+        boolean online = bridge.onlineMode();
 
         // 0xFD encryption request
-        String serverId = bridge.onlineMode ? Long.toString(RANDOM.nextLong(), 16) : "-";
+        String serverId = online ? Long.toString(RANDOM.nextLong(), 16) : "-";
         byte[] token = new byte[4];
         RANDOM.nextBytes(token);
         byte[] pub = KEYS.getPublic().getEncoded();
@@ -189,16 +176,16 @@ final class Session implements Runnable {
         in = new DataInputStream(new BufferedInputStream(new CipherInputStream(rawBuffered, aes(Cipher.DECRYPT_MODE, secret))));
         // ack (plain), then encrypt everything we send
         out.writeByte(0xFC); out.writeShort(0); out.writeShort(0); out.flush();
-        out = new DataOutputStream(new BufferedOutputStream(new CipherOutputStream(socket.getOutputStream(), aes(Cipher.ENCRYPT_MODE, secret))));
+        out = new DataOutputStream(new BufferedOutputStream(new CipherOutputStream(conn.out(), aes(Cipher.ENCRYPT_MODE, secret))));
 
         // Mojang check
         UUID uuid;
         String skinValue = "", skinSig = "";
-        if (bridge.onlineMode) {
+        if (online) {
             String hash = Auth.serverHash(serverId, secret, KEYS.getPublic());
-            if (!Auth.checkServer(name, hash)) { kick("Failed to verify username!"); return; }
+            if (!Auth.checkServer(name, hash)) { kick(bridge.msgVerifyFailed); return; }
             Auth.Profile prof = Auth.profile(name);
-            if (prof == null) { kick("Couldn't find your Mojang account."); return; }
+            if (prof == null) { kick(bridge.msgNoAccount); return; }
             uuid = prof.uuid();
             name = prof.name();
             skinValue = prof.skinValue();
@@ -223,18 +210,25 @@ final class Session implements Runnable {
         if (len > 64) { kick("Bad login"); return; }
         char[] c = new char[len];
         for (int i = 0; i < len; i++) c[i] = in.readChar();
-        name = new String(c).split(";")[0];
+        String[] parts = new String(c).split(";", 2);
+        name = parts[0];
+        if (parts.length > 1) {                                                  // 1.2.5: "name;host:port"
+            int colon = parts[1].lastIndexOf(':');
+            typedHost = colon < 0 ? parts[1] : parts[1].substring(0, colon);
+            try { if (colon >= 0) typedPort = Integer.parseInt(parts[1].substring(colon + 1)); } catch (NumberFormatException ignored) {}
+        }
         protocol = 29;                                                           // until 0x01 says
-        if (!name.matches("[A-Za-z0-9_]{1,16}")) { kick("Invalid username"); return; }
-        String serverId = bridge.onlineMode ? Long.toHexString(RANDOM.nextLong() & Long.MAX_VALUE) : "-";
+        if (!name.matches("[A-Za-z0-9_]{1,16}")) { kick(bridge.msgInvalidName); return; }
+        boolean online = bridge.onlineMode();
+        String serverId = online ? Long.toHexString(RANDOM.nextLong() & Long.MAX_VALUE) : "-";
         out.writeByte(0x02); writeStr16(serverId); out.flush();
 
         int id = in.readUnsignedByte();
         if (id == 0xFF) return;
         if (id != 0x01) { kick("Expected login"); return; }
         protocol = in.readInt();
-        if (protocol != 22 && protocol != 23 && protocol != 29) {
-            kick(protocol < 22 ? "Outdated client! Please use 1.0 or newer" : "Please use 1.0, 1.1, 1.2.5 or 1.3.2 and newer");
+        if (!bridge.allowed(protocol)) {
+            kick(bridge.allowed.isEmpty() || protocol < bridge.allowed.keySet().iterator().next() ? bridge.msgOutdated : bridge.msgUnsupported);
             return;
         }
         String user = Buf.readStr16(in, 16);
@@ -243,14 +237,14 @@ final class Session implements Runnable {
             case 23 -> { in.readLong(); Buf.readStr16(in, 16); in.readInt(); in.readByte(); in.readByte(); in.readByte(); in.readByte(); }
             default -> { in.readLong(); in.readInt(); in.readByte(); in.readByte(); in.readByte(); in.readByte(); }
         }
-        if (!user.equalsIgnoreCase(name)) { kick("Invalid username"); return; }
+        if (!user.equalsIgnoreCase(name)) { kick(bridge.msgInvalidName); return; }
 
         UUID uuid;
         String skinValue = "", skinSig = "";
-        if (bridge.onlineMode) {
-            if (!Auth.checkServer(name, serverId)) { kick("Failed to verify username!"); return; }
+        if (online) {
+            if (!Auth.checkServer(name, serverId)) { kick(bridge.msgVerifyFailed); return; }
             Auth.Profile prof = Auth.profile(name);
-            if (prof == null) { kick("Couldn't find your Mojang account."); return; }
+            if (prof == null) { kick(bridge.msgNoAccount); return; }
             uuid = prof.uuid();
             name = prof.name();
             skinValue = prof.skinValue();
@@ -261,25 +255,30 @@ final class Session implements Runnable {
         join(uuid, skinValue, skinSig);
     }
 
-    /** Logged in: hand over to SplitNet and join the proxy as a 1.7.2 client. */
+    /** Logged in: register the checked player and log in to the server for them as a 1.7.2 client. */
     private void join(UUID uuid, String skinValue, String skinSig) throws Exception {
         if (protocol < 47) down = new Down(this, protocol, bridge.legacySeed);
-        // tell SplitNet who is coming, then join the proxy as a 1.7.2 client
-        Files.createDirectories(bridge.pendingDir);
-        var tmp = bridge.pendingDir.resolve(name.toLowerCase() + ".tmp");
-        Files.write(tmp, List.of(uuid.toString(), ip, String.valueOf(System.currentTimeMillis() + 20_000), skinValue, skinSig), StandardCharsets.UTF_8);
-        Files.move(tmp, bridge.pendingDir.resolve(name.toLowerCase() + ".txt"), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-
-        up = new Upstream(bridge.upstreamHost, bridge.upstreamPort);
-        String refused = up.login(bridge.virtualHost, bridge.upstreamPort, name);
+        String token = bridge.handoff.issue(name, uuid, ip, skinValue, skinSig);
+        String host = !bridge.virtualHost.isEmpty() ? bridge.virtualHost : typedHost.isBlank() ? "localhost" : typedHost;
+        // the handshake host holds 255 characters: keep room for the token
+        host = host.replace("\0", "");
+        if (host.length() > 180) host = host.substring(0, 180);
+        try {
+            up = new Upstream(bridge.platform.connect(new InetSocketAddress(ip, conn.port())));
+        } catch (IOException e) {
+            LegacyBridge.LOG.warning("Couldn't open the server login for " + name + ": " + e);
+            kick(bridge.msgUnreachable);
+            return;
+        }
+        String refused = up.login(Handoff.host(host, token), typedPort > 0 && typedPort < 65536 ? typedPort : 25565, name);
         if (refused != null) { kick(Chat.strip(Chat.toLegacy(refused))); return; }
-        LegacyBridge.LOG.info(name + " (" + uuid + ", " + ip + ") joined through the bridge");
+        LegacyBridge.LOG.info(name + " (" + uuid + ", " + ip + ", " + bridge.allowed.getOrDefault(protocol, "protocol " + protocol) + ") joined through the bridge");
 
-        socket.setSoTimeout(0);
+        conn.readTimeout(0);
         Translator t = new Translator(this, up);
         Thread pump = Thread.ofVirtual().name("up-" + name).start(() -> {
             try { t.pumpUpstream(); }
-            catch (Exception e) { LegacyBridge.LOG.fine(name + " upstream: " + e); kickQuietly(t.lastKick()); }
+            catch (Exception e) { LegacyBridge.fine(name + " upstream: " + e); kickQuietly(t.lastKick()); }
             finally { close(); }
         });
         try {
@@ -339,7 +338,7 @@ final class Session implements Runnable {
     }
 
     void close() {
-        try { socket.close(); } catch (IOException ignored) {}
+        conn.close();
         if (up != null) up.close();
     }
 

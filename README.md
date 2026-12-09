@@ -1,0 +1,149 @@
+# LegacyBridge
+
+Lets **Minecraft 1.4.2 to 1.6.4** clients join a modern server. One plugin, for **Paper** or **Velocity**.
+
+Old players use the normal server address and port. There is no extra port, no mod and no client download: a stock 1.5.2 or 1.6.4 launcher profile just connects.
+
+| Version | Protocol |
+| ------- | -------- |
+| 1.4.2   | 47       |
+| 1.4.5   | 49       |
+| 1.4.7   | 51       |
+| 1.5.2   | 61       |
+| 1.6.1   | 73       |
+| 1.6.2   | 74       |
+| 1.6.4   | 78       |
+
+## Why this exists
+
+Minecraft 1.7 rewrote the network protocol. Everything before it (the "pre-Netty" protocol) is a different language, and the usual tools don't speak it: ViaVersion, ViaBackwards and ViaRewind go down to 1.7.2 clients, and ViaProxy and ViaLegacy go the other way (new clients on old servers) and also start at 1.7. Nothing let a 1.6.4 or 1.5.2 client onto a current server.
+
+LegacyBridge fills that gap. It turns an old client into a 1.7.2 client, and the Via plugins do the rest.
+
+## How it works
+
+1. A tiny gate sits at the front of every new connection on the server port. A pre-1.7 client starts with byte `0x02` (login) or `0xFE` (server list ping); every 1.7+ client starts with a packet length. Old clients go to the bridge. Everything else is left alone, so modern players don't notice anything.
+2. The bridge speaks the old protocol to the player: server list, encryption and login. It checks the player with Mojang through the old session server old clients still log in with, then looks up their real UUID and skin.
+3. The bridge logs in to the server for the player, inside the same process, as a Minecraft 1.7.2 client. ViaVersion, ViaBackwards and ViaRewind take 1.7.2 up to the server's version, like for any other old client.
+4. From then on every packet is translated both ways: chunks, blocks and items (newer ones become the closest old ones), entities, inventories, chat, sounds, weather, signs, scoreboards.
+
+Players keep their real UUID, skin, ranks, bans and data, the same as on a modern client.
+
+### Security
+
+The server must let the bridge's own login skip the server's Mojang check (the bridge already did it), and no one else's.
+
+- **Paper:** the bridge logs in over an in-memory Netty channel. Paper never asks an in-memory connection for encryption, and nothing outside the server process can open one. Every TCP player still goes through online mode as usual.
+- **Velocity:** the bridge logs in over loopback, and its pre-login event lets that one login through in offline mode.
+
+Both check a **one-time random token** that the bridge puts in the login's handshake. Tokens live only in memory, work once and expire after 20 seconds. A login that carries a fake or used token is refused with "Invalid bridge login".
+
+The player's real IP reaches the server too, so IP bans, logs and rate limits keep working.
+
+## Install
+
+You need Java 21 or newer, and **ViaVersion, ViaBackwards and ViaRewind** on the same server as LegacyBridge. LegacyBridge stays off and says so in the console if one of them is missing.
+
+### Paper (no proxy)
+
+1. Put `LegacyBridge-1.0.0.jar`, `ViaVersion`, `ViaBackwards` and `ViaRewind` in `plugins/`.
+2. Restart the server.
+
+### Velocity
+
+1. Put `LegacyBridge-1.0.0.jar`, `ViaVersion`, `ViaBackwards` and `ViaRewind` in the **proxy's** `plugins/`. The backends need nothing new.
+2. Restart the proxy.
+
+Velocity needs the Via plugins on the proxy itself: with modern forwarding it turns away clients older than 1.13, and it can't pass a 1.7.2 client on to the backends without them.
+
+Don't install LegacyBridge on Paper servers behind a proxy. It notices the proxy settings and stays off.
+
+Tested on Paper 26.4 and Velocity 4.3.2 (Minecraft 26.4).
+
+## Config
+
+`plugins/LegacyBridge/config.yml` on Paper, `plugins/legacybridge/config.yml` on Velocity. Changes need a restart.
+
+```yaml
+# Which old versions may join.
+versions: [1.4.2, 1.4.5, 1.4.7, 1.5.2, 1.6.1, 1.6.2, 1.6.4]
+
+# Check old clients with Mojang. auto: do what the server does (online-mode).
+online-mode: auto
+
+# Also take old clients on this extra port (0 = off). The normal port always works.
+extra-port: 0
+extra-host: 0.0.0.0
+
+# The host the bridge logs in with. Empty: the address the player typed, so forced hosts work.
+virtual-host: ""
+
+# The server list line old clients see. Empty: the server's own MOTD, cut to one line.
+motd: ""
+
+# The version old clients see in the server list when theirs is not allowed.
+version-name: ""
+
+messages:
+  unsupported-version: "&cThis server takes Minecraft {versions}, or 1.7 and newer."
+  outdated-client: "&cOutdated client! Please use {versions}, or 1.7 and newer."
+  login-failed: "Failed to verify username!"
+  no-account: "Couldn't find your Mojang account."
+  invalid-name: "Invalid username"
+  server-unreachable: "&cCouldn't reach the server, please try again."
+
+debug: false
+```
+
+## Skins
+
+Old clients download skins from `skins.minecraft.net`, which Mojang shut down, so on their screen everyone looks like Steve. That happens on the player's PC, so a server can't fix it.
+
+[minecraft-legacy-skin-proxy](https://github.com/Melocet/minecraft-legacy-skin-proxy) fixes it on the player's side: a small Windows service that brings skins and capes back to 1.7.5 and older. Point your old-version players to it.
+
+Everyone else sees old players with their real skin, because the server gets it from Mojang.
+
+## Possible problems
+
+- **Old players can't chat on an online-mode Paper server.** Paper's `enforce-secure-profile=true` wants signed chat, and old clients can't sign. Set `enforce-secure-profile=false` in `server.properties`.
+- **Old players see only y=0 to 255.** ViaBackwards drops everything below y=0 for clients older than 1.17, so caves under 0 look empty to old players. Superflat worlds made in 1.18 or newer sit at y=-64 to -61, which means old players see no world there at all. Use maps with their ground above 0. The bridge logs a warning when an old player is put below 0.
+- **Use an address without SRV.** Old clients don't look up SRV records. Give old players an address that points straight at the server (an A record), with the port if it isn't 25565.
+- **1.4.x shows the server as outdated in the list.** 1.4 and 1.5 send the exact same ping, so the bridge can't tell them apart until it has seen a login. Join once with Direct Connect; after that the list knows your version.
+- **Behind a TCP proxy that sends a PROXY header** (some DDoS shields), the gate can't read the first byte on the main port. Set `extra-port` and send old players there.
+- **ViaVersion's `block-versions`** must not block 1.7.2, since every old player arrives as 1.7.2.
+
+## Not yet
+
+1.0 to 1.3.2 are planned. The code for them is in, but they need more testing with real clients first.
+
+## Build
+
+```
+./build.sh
+```
+
+It compiles against a local Velocity jar and a Paper server folder (run Paper once so it unpacks its libraries); set `VELOCITY=...` and `PAPER=...` to point at yours. The result is one jar for both platforms: it carries both `paper-plugin.yml` and `velocity-plugin.json`.
+
+## Test
+
+`test/TestClient152.java` is a strict old-version test client. It pings, logs in (offline), parses every packet with the old layouts, checks block and item ids and chunk sizes, chats, walks, and reports anything wrong.
+
+```
+PROTO=78 java test/TestClient152.java <host> <port> <name> <seconds>
+```
+
+`PROTO` is the protocol from the table above (default 61, 1.5.2). Set `online-mode: false` in the bridge's config.yml for this, since the test client can't log in to Mojang.
+
+`test/LoginProbe.java` logs in as a 1.7.2 (or `PROTO=<n>`) client and prints what the server answers. Use it to check that normal players still get online mode, and that a forged bridge token is refused:
+
+```
+java test/LoginProbe.java <host> <port> <name> 'localhost\0LegacyBridge\0deadbeef'
+```
+
+## Credits
+
+The protocol notes in `spec/` were worked out from the source of [ViaLegacy](https://github.com/ViaVersion/ViaLegacy) (GPL-3.0), which translates the same old protocols in the other direction.
+
+## License
+
+GPL-3.0

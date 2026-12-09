@@ -33,6 +33,20 @@ final class Translator {
     private volatile double lastX = Double.NaN, lastEye, lastZ;
     private volatile int digX = Integer.MIN_VALUE, digY, digZ;
     private float rainLevel = -1;
+    /** Where this player's feet are (from its own moves), and other players' feet in 1/32 blocks: for attack sounds. */
+    private volatile double myX = Double.NaN, myY, myZ;
+    private final Map<Integer, int[]> playerPos = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Map ids the client has data for: old clients crash drawing a map they have no data for. */
+    private final java.util.Set<Integer> knownMaps = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** The player's own inventory (window 0) as last sent to the client, in the client's slot format. */
+    private final byte[][] inv = new byte[45][];
+
+    /** Blocks the client just tried to place, for their sound: x, y, z, clicked x, y, z, block id, time. */
+    private final java.util.Deque<long[]> placing = new java.util.concurrent.ConcurrentLinkedDeque<>();
+    /** Logged the "below y=0" warning for this player. */
+    private boolean warnedLow;
 
     /** What each entity is, for metadata: > 0 mob type, PLAYER, or OBJECT + object type. */
     private static final int PLAYER = -1;
@@ -72,7 +86,7 @@ final class Translator {
     String lastKick() { return lastKick; }
 
     private void dbg(String what) {
-        if (Boolean.getBoolean("legacybridge.debug")) LegacyBridge.LOG.info("[debug " + client.name + "] " + what);
+        if (LegacyBridge.DEBUG) LegacyBridge.LOG.info("[debug " + client.name + "] " + what);
     }
 
     // =====================================================================================
@@ -110,11 +124,12 @@ final class Translator {
             case 0x01: { // join game
                 int eid = b.readInt(); int gm = b.readUByte(); int dim = b.readByte(); int diff = b.readUByte(); int max = b.readUByte();
                 String lt = levelType(b.readString());
-                playerEid = eid; dimension = dim; lastGameMode = gm & 7; kinds.clear(); columns.clear(); kinds.put(eid, PLAYER); rainFlag = rainShown = false; rainLevel = -1;
+                playerEid = eid; dimension = dim; lastGameMode = gm & 7; kinds.clear(); playerPos.clear(); knownMaps.clear(); columns.clear(); kinds.put(eid, PLAYER); rainFlag = rainShown = false; rainLevel = -1;
                 return pk(0x01).int32(eid).str16(lt).byt(gm).byt(dim).byt(diff).byt(0).byt(Math.min(max, 127)).done();
             }
             case 0x02: { // chat
-                String text = Chat.toLegacy(b.readString());
+                String raw = b.readString(); if (LegacyBridge.DEBUG) dbg("chat " + raw);
+                String text = Chat.toLegacy(raw);
                 if (six) { client.send(pk(0x03).str16(cut(Chat.jsonText(text), 32767)).done()); return null; }   // 1.6: JSON, one message
                 for (String line : chatLines(text)) client.send(pk(0x03).str16(line).done());
                 return null;
@@ -137,18 +152,24 @@ final class Translator {
                 lastGameMode = gm & 7;
                 boolean wasRaining = rainShown;
                 lastRespawn = System.currentTimeMillis();
-                dimension = dim; kinds.clear(); kinds.put(playerEid, PLAYER); rainFlag = rainShown = false; rainLevel = -1; knownBlocks.clear(); columns.clear();
+                dimension = dim; kinds.clear(); playerPos.clear(); knownMaps.clear(); kinds.put(playerEid, PLAYER); rainFlag = rainShown = false; rainLevel = -1; knownBlocks.clear(); columns.clear();
                 client.send(pk(0x09).int32(dim).byt(diff).byt(gm).shrt(256).str16(lt).done());
                 // 1.5.2 keeps its world (and weather) on a respawn into the same dimension: stop old rain
                 if (wasRaining) client.send(pk(0x46).byt(2).byt(0).done());
                 return null; }
             case 0x08: { double x = b.readDouble(), eye = b.readDouble(), z = b.readDouble(); float yaw = b.readFloat(), pitch = b.readFloat(); boolean og = b.readBool();
                 dbg(String.format("server teleport -> %.2f %.2f %.2f", x, eye - 1.62, z));
+                if (eye - 1.62 < 0 && !warnedLow) {
+                    warnedLow = true;
+                    LegacyBridge.LOG.warning(client.name + " was put at y=" + Math.round(eye - 1.62) + ". Old clients only see y=0 to 255: ViaBackwards drops"
+                            + " everything below 0, so this spot looks empty to them. Superflat worlds made in 1.18+ sit at y=-64 to -61.");
+                }
                 lastX = x; lastEye = eye; lastZ = z;
                 return pk(0x0D).dbl(x).dbl(eye).dbl(eye - 1.62).dbl(z).flt(yaw).flt(pitch).bool(og).done(); }
             case 0x09: { int slot = b.readByte();
                 // 1.4.2-1.4.5 have no such packet: keep the server on the client's slot instead
                 if (fourOld) { up.send(0x09, new Buf.Out().shrt(heldSlot).done()); return null; }
+                heldSlot = slot;
                 return pk(0x10).shrt(slot).done(); }
             case 0x0A: return pk(0x11).int32(b.readInt()).byt(0).int32(b.readInt()).byt(b.readUByte()).int32(b.readInt()).done();
             case 0x0B: { int eid = b.readVarInt(); int anim = b.readUByte();
@@ -157,10 +178,10 @@ final class Translator {
             case 0x0C: { // spawn player
                 int eid = b.readVarInt(); b.readString(); String name = cut(b.readString(), 16);
                 int x = b.readInt(), y = b.readInt(), z = b.readInt(); byte yaw = b.readByte(), pitch = b.readByte(); int held = b.readShort();
-                kinds.put(eid, PLAYER);
+                kinds.put(eid, PLAYER); playerPos.put(eid, new int[]{x, y, z});
                 Buf.Out o = pk(0x14).int32(eid).str16(name).int32(x).int32(y).int32(z).byt(yaw).byt(pitch)
                         .shrt(held <= 0 ? 0 : itm(held, 0) >>> 16);
-                meta(b, o, eid);
+                meta(b, o, eid, true);
                 return o.done();
             }
             case 0x0D: return pk(0x16).int32(b.readInt()).int32(b.readInt()).done();
@@ -189,7 +210,7 @@ final class Translator {
                 kinds.put(eid, type);
                 Buf.Out o = pk(0x18).int32(eid).byt(Remap.mob(type, six)).int32(b.readInt()).int32(b.readInt()).int32(b.readInt())
                         .byt(b.readByte()).byt(b.readByte()).byt(b.readByte()).shrt(b.readShort()).shrt(b.readShort()).shrt(b.readShort());
-                meta(b, o, eid);
+                meta(b, o, eid, true);
                 return o.done();
             }
             case 0x10: { int eid = b.readVarInt(); kinds.put(eid, OBJECT + 9);
@@ -199,7 +220,7 @@ final class Translator {
             case 0x12: return pk(0x1C).int32(b.readInt()).shrt(b.readShort()).shrt(b.readShort()).shrt(b.readShort()).done();
             case 0x13: { // destroy entities, at most 127 per 1.5 packet
                 int n = b.readUByte(); List<Integer> ids = new ArrayList<>();
-                for (int i = 0; i < n; i++) { int e = b.readInt(); ids.add(e); kinds.remove(e); pendingItems.remove(e); }
+                for (int i = 0; i < n; i++) { int e = b.readInt(); ids.add(e); kinds.remove(e); playerPos.remove(e); pendingItems.remove(e); }
                 for (int i = 0; i < ids.size(); i += 127) {
                     int c = Math.min(127, ids.size() - i);
                     Buf.Out o = pk(0x1D).byt(c);
@@ -209,22 +230,25 @@ final class Translator {
                 return null;
             }
             case 0x14: return pk(0x1E).int32(b.readInt()).done();
-            case 0x15: return pk(0x1F).int32(b.readInt()).byt(b.readByte()).byt(b.readByte()).byt(b.readByte()).done();
+            case 0x15: { int eid = b.readInt(); byte dx = b.readByte(), dy = b.readByte(), dz = b.readByte(); moved(eid, dx, dy, dz);
+                return pk(0x1F).int32(eid).byt(dx).byt(dy).byt(dz).done(); }
             case 0x16: return pk(0x20).int32(b.readInt()).byt(b.readByte()).byt(b.readByte()).done();
-            case 0x17: return pk(0x21).int32(b.readInt()).byt(b.readByte()).byt(b.readByte()).byt(b.readByte()).byt(b.readByte()).byt(b.readByte()).done();
-            case 0x18: return pk(0x22).int32(b.readInt()).int32(b.readInt()).int32(b.readInt()).int32(b.readInt()).byt(b.readByte()).byt(b.readByte()).done();
+            case 0x17: { int eid = b.readInt(); byte dx = b.readByte(), dy = b.readByte(), dz = b.readByte(); moved(eid, dx, dy, dz);
+                return pk(0x21).int32(eid).byt(dx).byt(dy).byt(dz).byt(b.readByte()).byt(b.readByte()).done(); }
+            case 0x18: { int eid = b.readInt(), x = b.readInt(), y = b.readInt(), z = b.readInt(); if (playerPos.containsKey(eid)) playerPos.put(eid, new int[]{x, y, z});
+                return pk(0x22).int32(eid).int32(x).int32(y).int32(z).byt(b.readByte()).byt(b.readByte()).done(); }
             case 0x19: return pk(0x23).int32(b.readInt()).byt(b.readByte()).done();
             case 0x1A: return pk(0x26).int32(b.readInt()).byt(b.readByte()).done();
             case 0x1B: { int e = b.readInt(), v = b.readInt(); boolean leash = b.readBool();
                 if (six) return pk(0x27).int32(e).int32(v).bool(leash).done();
                 return leash ? null : pk(0x27).int32(e).int32(v).done(); }
-            case 0x1C: { int eid = b.readInt(); Buf.Out o = pk(0x28).int32(eid); metaItem = null; meta(b, o, eid);
+            case 0x1C: { int eid = b.readInt(); Buf.Out o = pk(0x28).int32(eid); metaItem = null; int n = meta(b, o, eid, false);
                 int[] p = metaItem != null ? pendingItems.remove(eid) : null;
                 if (p != null) {   // 1.4.2-1.4.5: a dropped item spawns with its item in one packet
                     client.send(pk(0x15).int32(eid).bytes(metaItem).int32(p[0]).int32(p[1]).int32(p[2])
                             .byt(motion(p[3])).byt(motion(p[4])).byt(motion(p[5])).done());
                 }
-                return o.done(); }
+                return n == 0 ? null : o.done(); }
             case 0x1D: { int e = b.readInt(); int eff = b.readByte(); int amp = b.readByte(); int dur = b.readShort();
                 return eff < 1 || eff > (six ? 23 : 20) ? null : pk(0x29).int32(e).byt(eff).byt(amp).shrt(dur).done(); }   // 1.5.2 knows 1-20, 1.6 up to 23
             case 0x1E: { int e = b.readInt(); int eff = b.readByte(); return eff < 1 || eff > (six ? 23 : 20) ? null : pk(0x2A).int32(e).byt(eff).done(); }
@@ -257,6 +281,7 @@ final class Translator {
                 if (System.currentTimeMillis() - lastDig < 5000) dbg("block update " + x + "," + y + "," + z + " -> " + blk + ":" + meta);
                 int r = blk(blk, meta);
                 known(x, y, z, r);
+                placeSound(x, y, z, r >> 4);
                 return pk(0x35).int32(x).byt(y).int32(z).shrt(r >> 4).byt(r & 15).done(); }
             case 0x24: { int x = b.readInt(); int y = b.readShort(); int z = b.readInt(); int b1 = b.readUByte(), b2 = b.readUByte(); int blk = b.readVarInt();
                 return pk(0x36).int32(x).shrt(y).int32(z).byt(b1).byt(b2).shrt(blk(blk, 0) >> 4).done(); }
@@ -273,8 +298,11 @@ final class Translator {
                 if (four && eff == 2005) return null;                           // bone meal particles (1.5)
                 if (four && eff == 1005 && data > 0) data = itm(data, 0) >>> 16; // records
                 return pk(0x3D).int32(eff).int32(x).byt(y).int32(z).int32(data).bool(global).done(); }
-            case 0x29: { String name = Sounds.toLegacy(b.readString(), six); if (name == null || (fourOld && name.startsWith("fireworks."))) return null;
-                return pk(0x3E).str16(name).int32(b.readInt()).int32(b.readInt()).int32(b.readInt()).flt(b.readFloat()).byt(b.readUByte()).done(); }
+            case 0x29: { String sraw = b.readString(); int sx = b.readInt(), sy = b.readInt(), sz = b.readInt(); float vol = b.readFloat(); int pitch = b.readUByte();
+                if (LegacyBridge.DEBUG) dbg("sound " + sraw + " at " + sx / 8.0 + " " + sy / 8.0 + " " + sz / 8.0 + " vol " + vol + " pitch " + pitch + " (me " + Math.round(lastX) + " " + Math.round(lastEye) + " " + Math.round(lastZ) + ")");
+                String name = Sounds.toLegacy(sraw, six); if (name == null || (fourOld && name.startsWith("fireworks."))) return null;
+                if ((name.equals("random.bowhit") || name.equals("random.successful_hit")) && atPlayerFeet(sx, sy, sz)) return null;
+                return pk(0x3E).str16(name).int32(sx).int32(sy).int32(sz).flt(vol).byt(pitch).done(); }
             case 0x2A: { String name = particle(b.readString()); if (name == null) return null;
                 Buf.Out o = pk(0x3F).str16(name);
                 for (int i = 0; i < 7; i++) o.flt(b.readFloat());
@@ -297,16 +325,18 @@ final class Translator {
                 }
                 return pk(0x64).byt(wid).byt(type).str16(title).byt(slots).bool(use).done(); }
             case 0x2E: return pk(0x65).byt(b.readUByte()).done();
-            case 0x2F: { Buf.Out o = pk(0x67).byt(b.readByte()).shrt(b.readShort()); slot(b, o); return o.done(); }
+            case 0x2F: { int wid = b.readByte(), sl = b.readShort(); Buf.Out it = new Buf.Out(); slot(b, it); byte[] item = it.done();
+                if (wid == 0 && sl >= 0 && sl < 45) inv[sl] = item;
+                return pk(0x67).byt(wid).shrt(sl).bytes(item).done(); }
             case 0x30: { int wid = b.readUByte(); int n = b.readShort(); Buf.Out o = pk(0x68).byt(wid).shrt(n);
-                for (int i = 0; i < n; i++) slot(b, o);
+                for (int i = 0; i < n; i++) { Buf.Out it = new Buf.Out(); slot(b, it); byte[] item = it.done(); if (wid == 0 && i < 45) inv[i] = item; o.bytes(item); }
                 return o.done(); }
             case 0x31: return pk(0x69).byt(b.readUByte()).shrt(b.readShort()).shrt(b.readShort()).done();
             case 0x32: return pk(0x6A).byt(b.readUByte()).shrt(b.readShort()).bool(b.readBool()).done();
             case 0x33: { Buf.Out o = pk(0x82).int32(b.readInt()).shrt(b.readShort()).int32(b.readInt());
                 for (int i = 0; i < 4; i++) o.str16(cut(b.readString(), 15));
                 return o.done(); }
-            case 0x34: { int map = b.readVarInt(); int len = b.readShort();
+            case 0x34: { int map = b.readVarInt(); int len = b.readShort(); knownMaps.add(map);
                 if (proto < 49) {   // 1.4.2: one-byte length, no scale packets
                     byte[] d = b.readBytes(len);
                     return len > 255 || (len > 0 && d[0] == 2) ? null : pk(0x83).shrt(358).shrt(map).byt(len).bytes(d).done();
@@ -508,6 +538,7 @@ final class Translator {
         if (id < 0) { o.shrt(-1); return; }
         int count = b.readByte(); int damage = b.readShort(); int nbt = b.readShort();
         int r = itm(id, damage & 0xFFFF);
+        if (r >>> 16 == 358) ensureMap(r & 0xFFFF);
         o.shrt(r >>> 16).byt(count).shrt((short) (r & 0xFFFF));
         if (nbt <= 0) { o.shrt(-1); return; }
         byte[] tag = Nbt.fixItem(b.readBytes(nbt));                     // player heads: owner compound -> name
@@ -517,8 +548,10 @@ final class Translator {
     /**
      * 1.7 (same as 1.6) entity metadata to 1.5.2: living entities had their name tag, potion and
      * arrow entries moved and health added in 1.6; a few health/damage floats were ints before.
+     * Returns how many entries it wrote. Old clients read an empty list as null, and their mob and
+     * player spawn packets then crash the game on it, so {@code spawn} always writes at least one.
      */
-    private void meta(Buf b, Buf.Out o, int eid) throws IOException {
+    private int meta(Buf b, Buf.Out o, int eid, boolean spawn) throws IOException {
         Integer kind = kinds.get(eid);
         boolean living = kind != null && (kind == PLAYER || kind > 0);
         int mob = kind != null && kind > 0 ? kind : 0;
@@ -558,6 +591,7 @@ final class Translator {
             entries.add(new Object[]{type, index, v});
         }
         if (health != null && (mob == 63 || mob == 64)) entries.add(new Object[]{2, 16, Math.round(health)}); // dragon / wither bar
+        if (entries.isEmpty() && spawn) entries.add(new Object[]{0, 0, (byte) 0});                     // entity flags: none set
         for (Object[] e : entries) {
             int type = (Integer) e[0], index = (Integer) e[1];
             o.byt((type << 5 | (index & 31)) & 0xFF);
@@ -576,6 +610,7 @@ final class Translator {
             }
         }
         o.byt(0x7F);
+        return entries.size();
     }
 
     // ---- chunks ----
@@ -698,21 +733,29 @@ final class Translator {
                     up.send(0x02, new Buf.Out().int32(target).byt(btn).done()); }
                 case 0x0A -> up.send(0x03, new Buf.Out().bool(in.readBoolean()).done());
                 case 0x0B -> { double x = in.readDouble(), y = in.readDouble(), st = in.readDouble(), z = in.readDouble(); boolean og = in.readBoolean();
+                    myX = x; myY = y; myZ = z;
                     if (++moves % 100 == 1) dbg(String.format("client pos %.2f %.2f (stance %.2f) %.2f ground=%s", x, y, st, z, og));
                     up.send(0x04, new Buf.Out().dbl(x).dbl(y).dbl(st).dbl(z).bool(og).done()); }
                 case 0x0C -> up.send(0x05, new Buf.Out().flt(in.readFloat()).flt(in.readFloat()).bool(in.readBoolean()).done());
                 case 0x0D -> { double x = in.readDouble(), y = in.readDouble(), st = in.readDouble(), z = in.readDouble();
+                    myX = x; myY = y; myZ = z;
                     if (++moves % 100 == 1) dbg(String.format("client pos+look %.2f %.2f (stance %.2f) %.2f", x, y, st, z));
                     up.send(0x06, new Buf.Out().dbl(x).dbl(y).dbl(st).dbl(z).flt(in.readFloat()).flt(in.readFloat()).bool(in.readBoolean()).done()); }
                 case 0x0E -> { int st = in.readUnsignedByte(), x = in.readInt(), y = in.readUnsignedByte(), z = in.readInt(), face = in.readUnsignedByte();
                     if (st == 5) dbg("release use item (bow) " + x + "," + y + "," + z + " face " + face);
                     if (st == 0 || st == 2) { digX = x; digY = y; digZ = z; lastDig = System.currentTimeMillis(); dbg("dig " + (st == 0 ? "start" : "finish") + " at " + x + "," + y + "," + z); }
                     if (st == 2) checkBreak(x, y, z);
-                    up.send(0x07, new Buf.Out().byt(st).int32(x).byt(y).int32(z).byt(face).done()); }
+                    up.send(0x07, new Buf.Out().byt(st).int32(x).byt(y).int32(z).byt(face).done());
+                    if (st == 3 || st == 4) dropped(st == 3); }
                 case 0x0F -> { int px = in.readInt(), py = in.readUnsignedByte(), pz = in.readInt(), dir = in.readUnsignedByte();
                     if (dir == 255) dbg("use item in air at " + px + "," + py + "," + pz);
                     Buf.Out o = new Buf.Out().int32(px).byt(py).int32(pz).byt(dir);
-                    clientSlot(in, o);
+                    int held = clientSlot(in, o);
+                    if (dir <= 5 && held > 0 && held < 256) {
+                        int tx = px + (dir == 4 ? -1 : dir == 5 ? 1 : 0), ty = py + (dir == 0 ? -1 : dir == 1 ? 1 : 0), tz = pz + (dir == 2 ? -1 : dir == 3 ? 1 : 0);
+                        placing.addLast(new long[]{tx, ty, tz, px, py, pz, held, System.currentTimeMillis()});
+                        while (placing.size() > 16) placing.pollFirst();
+                    }
                     if (cp <= 29) { int c = dir == 255 ? 0 : 8; o.byt(c).byt(c).byt(c); }   // 1.2.5 and older: no cursor, use the block centre
                     else o.byt(in.readUnsignedByte()).byt(in.readUnsignedByte()).byt(in.readUnsignedByte());
                     up.send(0x08, o.done()); }
@@ -727,7 +770,10 @@ final class Translator {
                 case 0x66 -> { Buf.Out o = new Buf.Out().byt(in.readByte()).shrt(in.readShort()).byt(in.readByte()).shrt(in.readShort()).byt(in.readByte());
                     clientSlot(in, o); up.send(0x0E, o.done()); }
                 case 0x6A -> up.send(0x0F, new Buf.Out().byt(in.readByte()).shrt(in.readShort()).bool(in.readBoolean()).done());
-                case 0x6B -> { Buf.Out o = new Buf.Out().shrt(in.readShort()); clientSlot(in, o); up.send(0x10, o.done()); }
+                case 0x6B -> {   // creative slot: old servers sent the slot back, and old clients wait for that (Destroy Item)
+                    int slot = in.readShort(); Buf.Out it = new Buf.Out(); clientSlot(in, it); byte[] item = it.done();
+                    up.send(0x10, new Buf.Out().shrt(slot).bytes(item).done());
+                    if (slot >= 0 && slot < 45) { inv[slot] = item; client.send(pk(0x67).byt(0).shrt(slot).bytes(item).done()); } }
                 case 0x6C -> up.send(0x11, new Buf.Out().byt(in.readByte()).byt(in.readByte()).done());
                 case 0x82 -> { Buf.Out o = new Buf.Out().int32(in.readInt()).shrt(in.readShort()).int32(in.readInt());
                     for (int i = 0; i < 4; i++) o.str(Buf.readStr16(in, 64));
@@ -772,16 +818,82 @@ final class Translator {
         }
     }
 
-    /** A slot from the client; same layout in 1.7.2 (1.2.5 and older: NBT only after damageable items). */
-    private void clientSlot(DataInputStream in, Buf.Out o) throws IOException {
+    /** Copies a slot from the client (same layout in 1.7.2; 1.2.5 and older: NBT only after damageable items); returns its item id, -1 = empty. */
+    private int clientSlot(DataInputStream in, Buf.Out o) throws IOException {
         int id = in.readShort();
         o.shrt(id);
-        if (id < 0) return;
+        if (id < 0) return id;
         o.byt(in.readByte()).shrt(in.readShort());
-        if (cp <= 29 && !Remap.oldNbt(id)) { o.shrt(-1); return; }
+        if (cp <= 29 && !Remap.oldNbt(id)) { o.shrt(-1); return id; }
         int nbt = in.readShort();
         o.shrt(nbt);
         if (nbt > 0) o.bytes(Buf.readFully(in, nbt));
+        return id;
+    }
+
+    /**
+     * Q / Ctrl+Q: old clients leave the held stack alone and wait for the server to send it back,
+     * modern servers expect the client to have taken the item off already. Send the new stack.
+     */
+    private void dropped(boolean stack) throws IOException {
+        int s = 36 + Math.max(0, Math.min(8, heldSlot));
+        byte[] it = inv[s];
+        if (it == null || it.length < 3 || (short) ((it[0] & 255) << 8 | it[1] & 255) < 0) return;
+        int count = it[2];
+        byte[] now;
+        if (stack || count <= 1) now = new byte[]{-1, -1};
+        else { now = it.clone(); now[2] = (byte) (count - 1); }
+        inv[s] = now;
+        client.send(pk(0x67).byt(0).shrt(s).bytes(now).done());
+    }
+
+    /** Before a map item reaches the client, give it an (empty) map so holding it can't crash the game. */
+    private void ensureMap(int map) throws IOException {
+        if (!knownMaps.add(map)) return;
+        Buf.Out o = pk(0x83).shrt(358).shrt(map);
+        if (proto < 49) o.byt(1); else o.shrt(1);
+        client.send(o.byt(1).done());   // an icon update with no icons: creates the map on the client
+    }
+
+    private void moved(int eid, byte dx, byte dy, byte dz) {
+        int[] p = playerPos.get(eid);
+        if (p != null) playerPos.put(eid, new int[]{p[0] + dx, p[1] + dy, p[2] + dz});
+    }
+
+    /**
+     * Modern servers play an attack sound where the attacker stands, which Via turns into the old
+     * arrow-hit tick or ding. Old versions had no attack sound, so drop those right at a player's feet.
+     */
+    private boolean atPlayerFeet(int sx, int sy, int sz) {
+        double x = sx / 8.0, y = sy / 8.0, z = sz / 8.0;
+        if (!Double.isNaN(myX) && near(x, y, z, myX, myY, myZ)) return true;
+        for (int[] p : playerPos.values()) if (near(x, y, z, p[0] / 32.0, p[1] / 32.0, p[2] / 32.0)) return true;
+        return false;
+    }
+
+    private static boolean near(double x, double y, double z, double px, double py, double pz) {
+        return Math.abs(x - px) < 0.3 && Math.abs(z - pz) < 0.3 && Math.abs(y - py) < 0.3;
+    }
+
+    /**
+     * Old clients don't play the sound of a block they place: their server sent it to everyone,
+     * placer included. Modern servers leave the placer out, so play it when the server confirms
+     * a block at the spot the client just placed on.
+     */
+    private void placeSound(int x, int y, int z, int oldId) throws IOException {
+        if (oldId == 0 || placing.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        long[] hit = null;
+        for (java.util.Iterator<long[]> it = placing.iterator(); it.hasNext(); ) {
+            long[] p = it.next();
+            if (now - p[7] > 1500) { it.remove(); continue; }
+            // the new block's spot, or the clicked block itself when the new one replaced it (tall grass, snow)
+            if ((x == p[0] && y == p[1] && z == p[2]) || (x == p[3] && y == p[4] && z == p[5] && oldId == p[6])) { hit = p; it.remove(); break; }
+        }
+        if (hit == null) return;
+        Sounds.Place s = Sounds.place(oldId);
+        client.send(pk(0x3E).str16(s.name()).int32((int) ((x + 0.5) * 8)).int32((int) ((y + 0.5) * 8)).int32((int) ((z + 0.5) * 8))
+                .flt(s.volume()).byt(Math.min(255, Math.round(s.pitch() * 63))).done());
     }
 
     private void clientPlugin(String channel, DataInputStream in) throws IOException {

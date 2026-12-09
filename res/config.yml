@@ -1,0 +1,39 @@
+# LegacyBridge: lets Minecraft 1.4.2 to 1.6.4 clients join this server.
+# Old clients use the normal server address and port. There is nothing else to open.
+# Changes here need a restart.
+
+# Which old versions may join. Supported: 1.4.2, 1.4.5, 1.4.7, 1.5.2, 1.6.1, 1.6.2, 1.6.4
+versions: [1.4.2, 1.4.5, 1.4.7, 1.5.2, 1.6.1, 1.6.2, 1.6.4]
+
+# Check old clients with Mojang (the old session server old clients still log in with).
+# auto: do what the server does (online-mode in velocity.toml or server.properties).
+# true / false: always / never. false lets anyone join under any name: only for testing.
+online-mode: auto
+
+# Also take old clients on this extra port (0 = off). Not needed: the normal port works.
+# Handy behind a TCP proxy (like a DDoS shield) that sends a PROXY header on the main port.
+extra-port: 0
+extra-host: 0.0.0.0
+
+# The host the bridge logs in with. Empty: the address the player typed, so forced hosts work.
+virtual-host: ""
+
+# The server list line old clients see. Empty: the server's own MOTD, cut to one line.
+# Old clients draw newer symbols as "?". & colour codes work.
+motd: ""
+
+# The version old clients see in the server list when theirs is not allowed.
+# Empty: the allowed range, e.g. "1.4.2-1.6.4".
+version-name: ""
+
+# What old clients are told. & colour codes work. {versions} is the list of allowed versions.
+messages:
+  unsupported-version: "&cThis server takes Minecraft {versions}, or 1.7 and newer."
+  outdated-client: "&cOutdated client! Please use {versions}, or 1.7 and newer."
+  login-failed: "Failed to verify username!"
+  no-account: "Couldn't find your Mojang account."
+  invalid-name: "Invalid username"
+  server-unreachable: "&cCouldn't reach the server, please try again."
+
+# Log every packet the bridge can't translate (noisy).
+debug: false

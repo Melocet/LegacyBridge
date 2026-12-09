@@ -6,28 +6,25 @@ import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 
 /**
- * The bridge's own connection to Velocity, as a Minecraft 1.7.2 client (protocol 4). 1.7 has no
- * compression and the proxy lets bridged logins in offline mode, so after the login there is no
- * encryption either: plain VarInt-length frames with a VarInt packet id.
+ * The bridge's own connection to the server (Velocity or Paper), as a Minecraft 1.7.2 client
+ * (protocol 4), over an in-memory channel. 1.7 has no compression and the server lets bridged logins
+ * skip its Mojang check, so there is no encryption either: plain VarInt-length frames with a VarInt
+ * packet id.
  */
 final class Upstream implements AutoCloseable {
 
     static final int PROTOCOL_1_7_2 = 4;
 
-    private final Socket socket;
+    private final Conn conn;
     private final DataInputStream in;
     private final OutputStream out;
 
-    Upstream(String host, int port) throws IOException {
-        socket = new Socket();
-        socket.setTcpNoDelay(true);
-        socket.connect(new InetSocketAddress(host, port), 8000);
-        in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
-        out = new BufferedOutputStream(socket.getOutputStream());
+    Upstream(Conn conn) {
+        this.conn = conn;
+        in = new DataInputStream(new BufferedInputStream(conn.in()));
+        out = new BufferedOutputStream(conn.out());
     }
 
     /** Handshake + Login Start; returns null when logged in, else the disconnect reason (JSON). */
@@ -38,7 +35,7 @@ final class Upstream implements AutoCloseable {
             Packet p = read();
             switch (p.id()) {
                 case 0x00 -> { return new Buf(p.body()).readString(); }   // Disconnect (login)
-                case 0x01 -> { return "{\"text\":\"The proxy asked for encryption; bridged logins must be offline mode.\"}"; }
+                case 0x01 -> { return "{\"text\":\"The server asked the bridge for encryption: its login was not let through.\"}"; }
                 case 0x02 -> { return null; }                                // Login Success
                 default -> { /* ignore */ }
             }
@@ -46,9 +43,9 @@ final class Upstream implements AutoCloseable {
     }
 
     /** One status request: the server list JSON the proxy answers modern clients with. */
-    static String status(String host, int port) throws IOException {
-        try (Upstream u = new Upstream(host, port)) {
-            u.socket.setSoTimeout(6000);
+    static String status(Conn conn, String host, int port) throws IOException {
+        try (Upstream u = new Upstream(conn)) {
+            conn.readTimeout(6000);
             u.send(0x00, new Buf.Out().varInt(PROTOCOL_1_7_2).str(host).shrt(port).varInt(1).done());
             u.send(0x00, new byte[0]);
             Packet p = u.read();
@@ -90,6 +87,6 @@ final class Upstream implements AutoCloseable {
 
     @Override
     public void close() {
-        try { socket.close(); } catch (IOException ignored) {}
+        conn.close();
     }
 }
