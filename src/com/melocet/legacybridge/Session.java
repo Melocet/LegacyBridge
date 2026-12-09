@@ -32,8 +32,17 @@ import java.util.logging.Level;
 final class Session implements Runnable {
 
     static final int PROTOCOL_1_5_2 = 61;
-    /** Old protocols the bridge speaks: 1.5.2, 1.6.1, 1.6.2, 1.6.4. */
-    static final java.util.Map<Integer, String> SUPPORTED = java.util.Map.of(61, "1.5.2", 73, "1.6.1", 74, "1.6.2", 78, "1.6.4");
+    /** Old protocols the bridge speaks: 1.4.2, 1.4.5, 1.4.7, 1.5.2, 1.6.1, 1.6.2, 1.6.4. */
+    static final java.util.Map<Integer, String> SUPPORTED = java.util.Map.of(47, "1.4.2", 49, "1.4.5", 51, "1.4.7",
+            61, "1.5.2", 73, "1.6.1", 74, "1.6.2", 78, "1.6.4");
+    static final String RANGE = "1.4.2-26.4";
+    /**
+     * 1.4 and 1.5 pings are byte-identical, and a 1.4 list only lets you join a server that answers with its own
+     * protocol: remember each IP's protocol from its last login and answer its pings with it.
+     */
+    static final java.util.Map<String, Integer> LAST_PROTOCOL = java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<>(256, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(java.util.Map.Entry<String, Integer> e) { return size() > 5000; }
+    });
     /** The client's protocol, once known. */
     int protocol = PROTOCOL_1_5_2;
     private static final KeyPair KEYS;
@@ -79,7 +88,7 @@ final class Session implements Runnable {
                 id = in.readUnsignedByte();
             }
             if (id == 0xFE) { ping(); return; }
-            if (id != 0x02) { kick("Please use a Minecraft 1.5.2 client."); return; }
+            if (id != 0x02) { kick("Please use Minecraft 1.4.2 or newer."); return; }
             login();
         } catch (IOException e) {
             LegacyBridge.LOG.fine(ip + " " + name + ": " + e);
@@ -106,6 +115,7 @@ final class Session implements Runnable {
             // nothing more came: a 1.4/1.5 ping
         }
         // answer with the client's own protocol when we speak it, so its list shows the server as compatible
+        if (clientProto == PROTOCOL_1_5_2) clientProto = LAST_PROTOCOL.getOrDefault(ip, PROTOCOL_1_5_2);
         int answer = SUPPORTED.containsKey(clientProto) ? clientProto : PROTOCOL_1_5_2;
         Status s = bridge.status;
         String motd = Chat.strip(s.motd()).replace("\0", "");
@@ -114,7 +124,7 @@ final class Session implements Runnable {
         String colored = s.motd().replace("\0", "");
         String line = colored.length() <= 60 ? colored : motd;
         if (!bridge.legacyMotd.isBlank()) line = bridge.legacyMotd.replace("\0", "");
-        String reply = "§1\0" + answer + "\0" + "1.5.2-26.4" + "\0" + line + "\0" + s.online() + "\0" + s.max();
+        String reply = "§1\0" + answer + "\0" + RANGE + "\0" + line + "\0" + s.online() + "\0" + s.max();
         writeKick(reply);
     }
 
@@ -124,9 +134,10 @@ final class Session implements Runnable {
         Buf.readStr16(in, 255); // host the player typed
         in.readInt();           // port
         if (!SUPPORTED.containsKey(protocol)) {
-            kick(protocol < PROTOCOL_1_5_2 ? "Outdated client! Please use 1.5.2 or newer" : "Please use 1.5.2, 1.6.x or 1.7 and newer");
+            kick(protocol < 47 ? "Outdated client! Please use 1.4.2 or newer" : "Please use 1.4.2, 1.4.5, 1.4.7, 1.5.2, 1.6.x or 1.7 and newer");
             return;
         }
+        if (protocol < 73) LAST_PROTOCOL.put(ip, protocol);
         if (!name.matches("[A-Za-z0-9_]{1,16}")) { kick("Invalid username"); return; }
 
         // 0xFD encryption request

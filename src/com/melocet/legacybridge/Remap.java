@@ -98,4 +98,54 @@ final class Remap {
     static int mob(int type, boolean six) {
         return type == 100 && !six ? 92 : type;
     }
+
+    // ---- 1.4.x (protocols 47/49/51): applied on top of the 1.5.2 result ----
+
+    /** A 1.5.2 block (id << 4 | meta) as 1.4.x draws it. */
+    static int block14(int r, int proto) {
+        int id = r >> 4, meta = r & 15;
+        switch (id) {
+            case 23: case 158: id = 23; meta &= 7; if (meta < 2) meta = 3; break;  // dropper -> dispenser; 1.4 can't face up/down
+            case 146: id = 54; break;                                        // trapped chest -> chest
+            case 147: case 148: id = 70; meta = meta > 0 ? 1 : 0; break;     // weighted plates -> stone plate
+            case 149: id = 93; meta &= 3; break;                             // comparator -> repeater
+            case 150: id = 94; meta &= 3; break;
+            case 151: id = 126; meta = 0; break;                             // daylight sensor -> wooden slab
+            case 152: id = 35; meta = 14; break;                             // redstone block -> red wool
+            case 153: id = 87; meta = 0; break;                              // quartz ore -> netherrack
+            case 154: id = 118; meta = 0; break;                             // hopper -> cauldron
+            case 155: id = 80; meta = 0; break;                              // quartz block -> snow block
+            case 156: id = 128; break;                                       // quartz stairs -> sandstone stairs
+            case 157: id = 28; break;                                        // activator rail -> detector rail
+            case 43: case 44:
+                if ((meta & 7) == 7) meta = (meta & 8) | 1;                  // quartz slab -> sandstone slab
+                if ((meta & 7) == 6 && proto < 51) meta = (meta & 8) | 4;    // nether brick slab (1.4.6) -> brick slab
+                break;
+            default:
+        }
+        return id << 4 | (meta & 15);
+    }
+
+    /** A 1.5.2 item (id << 16 | damage) as 1.4.x knows it. */
+    static int item14(int r, int proto) {
+        int id = r >>> 16, damage = r & 0xFFFF;
+        if (id > 0 && id < 256) {
+            if (id == 154) return 380 << 16;                                 // hopper -> cauldron item
+            int b = block14(id << 4 | (damage & 15), proto);
+            return (b >> 4) << 16 | (b & 15);
+        }
+        switch (id) {
+            case 404: id = 356; break;                                       // comparator -> repeater
+            case 405: id = 336; break;                                       // nether brick -> brick
+            case 406: id = 337; break;                                       // nether quartz -> clay ball
+            case 407: id = 328; break;                                       // TNT minecart -> minecart
+            case 408: id = 342; break;                                       // hopper minecart -> chest minecart
+            case 401: if (proto < 51) { id = 339; damage = 0; } break;        // firework rocket -> paper
+            case 402: if (proto < 51) { id = 289; damage = 0; } break;        // firework star -> gunpowder
+            case 403: if (proto < 51) { id = 340; damage = 0; } break;        // enchanted book -> book
+            case 2267: if (proto < 49) id = 2256; break;                     // record "wait" -> "13"
+            default:
+        }
+        return id << 16 | (damage & 0xFFFF);
+    }
 }

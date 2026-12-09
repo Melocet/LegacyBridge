@@ -43,12 +43,26 @@ final class Translator {
     private final boolean six;
     /** 1.6.2+ : entity properties with modifiers, and the server opens the sign editor. */
     private final boolean sixTwo;
+    /** The client's protocol; 47/49/51 are 1.4.2/1.4.5/1.4.7: no particles, scoreboard or 1.5 blocks. */
+    private final int proto;
+    private final boolean four;
+    /** 1.4.2-1.4.5: short spawn-object packet, dropped items as 0x15, chunks always carry sky light, no S->C held slot. */
+    private final boolean fourOld;
+    /** The hotbar slot the client last chose (1.4.2-1.4.5 can't be told to change it). */
+    private volatile int heldSlot;
+    /** 1.4.2-1.4.5 dropped items waiting for their item metadata: x, y, z, vx, vy, vz. */
+    private final Map<Integer, int[]> pendingItems = new ConcurrentHashMap<>();
+    /** The item metadata entry meta() took out for a pending dropped item. */
+    private byte[] metaItem;
 
     Translator(Session client, Upstream up) {
         this.client = client;
         this.up = up;
         this.six = client.protocol >= 73;
         this.sixTwo = client.protocol >= 74;
+        this.proto = client.protocol;
+        this.four = proto < 61;
+        this.fourOld = proto < 51;
     }
 
     String lastKick() { return lastKick; }
@@ -72,8 +86,12 @@ final class Translator {
 
     private static Buf.Out pk(int id) { return new Buf.Out().byt(id); }
 
+    private int blk(int id, int meta) { int r = Remap.block(id, meta, six); return four ? Remap.block14(r, proto) : r; }
+    private int itm(int id, int damage) { int r = Remap.item(id, damage, six); return four ? Remap.item14(r, proto) : r; }
+
     /** One 1.7.2 play packet as 1.5.2 bytes, or null to drop it. */
     private byte[] toClient(int id, Buf b) throws Exception {
+        if (four && (id == 0x2A || (id >= 0x3B && id <= 0x3E))) return null;   // particles, scoreboard: 1.5+
         switch (id) {
             case 0x00: return pk(0x00).int32(b.readInt()).done();
             case 0x01: { // join game
@@ -115,7 +133,10 @@ final class Translator {
                 dbg(String.format("server teleport -> %.2f %.2f %.2f", x, eye - 1.62, z));
                 lastX = x; lastEye = eye; lastZ = z;
                 return pk(0x0D).dbl(x).dbl(eye).dbl(eye - 1.62).dbl(z).flt(yaw).flt(pitch).bool(og).done(); }
-            case 0x09: return pk(0x10).shrt(b.readByte()).done();
+            case 0x09: { int slot = b.readByte();
+                // 1.4.2-1.4.5 have no such packet: keep the server on the client's slot instead
+                if (fourOld) { up.send(0x09, new Buf.Out().shrt(heldSlot).done()); return null; }
+                return pk(0x10).shrt(slot).done(); }
             case 0x0A: return pk(0x11).int32(b.readInt()).byt(0).int32(b.readInt()).byt(b.readUByte()).int32(b.readInt()).done();
             case 0x0B: { int eid = b.readVarInt(); int anim = b.readUByte();
                 int a = switch (anim) { case 0 -> 1; case 1 -> 2; case 2 -> 3; case 3 -> 5; case 4 -> 6; case 5 -> 7; default -> -1; };
@@ -125,7 +146,7 @@ final class Translator {
                 int x = b.readInt(), y = b.readInt(), z = b.readInt(); byte yaw = b.readByte(), pitch = b.readByte(); int held = b.readShort();
                 kinds.put(eid, PLAYER);
                 Buf.Out o = pk(0x14).int32(eid).str16(name).int32(x).int32(y).int32(z).byt(yaw).byt(pitch)
-                        .shrt(held <= 0 ? 0 : Remap.item(held, 0, six) >>> 16);
+                        .shrt(held <= 0 ? 0 : itm(held, 0) >>> 16);
                 meta(b, o, eid);
                 return o.done();
             }
@@ -137,11 +158,17 @@ final class Translator {
                 if (data > 0) { vx = b.readShort(); vy = b.readShort(); vz = b.readShort(); }
                 if (type == 60) dbg("arrow spawned, shooter " + (data - 1));
                 if (type == 77 && !six) return null;                            // leash knot (1.6+)
-                if (type == 70) { int r = Remap.block(data & 0xFFFF, data >>> 16 & 15, six); data = (r >> 4) | (r & 15) << 16; }
+                if (type == 70) { int r = blk(data & 0xFFFF, data >>> 16 & 15); data = (r >> 4) | (r & 15) << 16; }
                 if (type == 10 && data > 5) data = 0;                           // command block minecart
                 kinds.put(eid, OBJECT + type);
-                Buf.Out o = pk(0x17).int32(eid).byt(type).int32(x).int32(y).int32(z).byt(pitch).byt(yaw).int32(data);
+                if (four && type == 10) { type = data == 1 || data == 5 ? 11 : data == 2 ? 12 : 10; data = 0; }   // 1.4: one type per minecart
+                if (fourOld && type == 76) return null;                         // firework rocket (1.4.6+)
+                if (fourOld && type == 2) { pendingItems.put(eid, new int[]{x, y, z, vx, vy, vz}); return null; }   // sent as 0x15 with its item
+                Buf.Out o = pk(0x17).int32(eid).byt(type).int32(x).int32(y).int32(z);
+                if (!fourOld) o.byt(pitch).byt(yaw);
+                o.int32(data);
                 if (data > 0) o.shrt(vx).shrt(vy).shrt(vz);
+                if (four && data == 0 && (vx | vy | vz) != 0) { client.send(o.done()); return pk(0x1C).int32(eid).shrt(vx).shrt(vy).shrt(vz).done(); }
                 return o.done();
             }
             case 0x0F: { // spawn mob
@@ -159,7 +186,7 @@ final class Translator {
             case 0x12: return pk(0x1C).int32(b.readInt()).shrt(b.readShort()).shrt(b.readShort()).shrt(b.readShort()).done();
             case 0x13: { // destroy entities, at most 127 per 1.5 packet
                 int n = b.readUByte(); List<Integer> ids = new ArrayList<>();
-                for (int i = 0; i < n; i++) { int e = b.readInt(); ids.add(e); kinds.remove(e); }
+                for (int i = 0; i < n; i++) { int e = b.readInt(); ids.add(e); kinds.remove(e); pendingItems.remove(e); }
                 for (int i = 0; i < ids.size(); i += 127) {
                     int c = Math.min(127, ids.size() - i);
                     Buf.Out o = pk(0x1D).byt(c);
@@ -178,7 +205,13 @@ final class Translator {
             case 0x1B: { int e = b.readInt(), v = b.readInt(); boolean leash = b.readBool();
                 if (six) return pk(0x27).int32(e).int32(v).bool(leash).done();
                 return leash ? null : pk(0x27).int32(e).int32(v).done(); }
-            case 0x1C: { int eid = b.readInt(); Buf.Out o = pk(0x28).int32(eid); meta(b, o, eid); return o.done(); }
+            case 0x1C: { int eid = b.readInt(); Buf.Out o = pk(0x28).int32(eid); metaItem = null; meta(b, o, eid);
+                int[] p = metaItem != null ? pendingItems.remove(eid) : null;
+                if (p != null) {   // 1.4.2-1.4.5: a dropped item spawns with its item in one packet
+                    client.send(pk(0x15).int32(eid).bytes(metaItem).int32(p[0]).int32(p[1]).int32(p[2])
+                            .byt(motion(p[3])).byt(motion(p[4])).byt(motion(p[5])).done());
+                }
+                return o.done(); }
             case 0x1D: { int e = b.readInt(); int eff = b.readByte(); int amp = b.readByte(); int dur = b.readShort();
                 return eff < 1 || eff > (six ? 23 : 20) ? null : pk(0x29).int32(e).byt(eff).byt(amp).shrt(dur).done(); }   // 1.5.2 knows 1-20, 1.6 up to 23
             case 0x1E: { int e = b.readInt(); int eff = b.readByte(); return eff < 1 || eff > (six ? 23 : 20) ? null : pk(0x2A).int32(e).byt(eff).done(); }
@@ -201,7 +234,7 @@ final class Translator {
                 for (int i = 0; i < n; i++) {
                     int pos = b.readUShort(), blk = b.readUShort();
                     if (System.currentTimeMillis() - lastDig < 5000) dbg("multi update " + (cx * 16 + (pos >> 12)) + "," + (pos & 255) + "," + (cz * 16 + (pos >> 8 & 15)) + " -> " + (blk >> 4) + ":" + (blk & 15));
-                    int rb = Remap.block(blk >> 4, blk & 15, six);
+                    int rb = blk(blk >> 4, blk & 15);
                     known(cx * 16 + (pos >> 12), pos & 255, cz * 16 + (pos >> 8 & 15), rb);
                     o.shrt(pos).shrt(rb);
                 }
@@ -209,11 +242,11 @@ final class Translator {
             }
             case 0x23: { int x = b.readInt(); int y = b.readUByte(); int z = b.readInt(); int blk = b.readVarInt(); int meta = b.readUByte();
                 if (System.currentTimeMillis() - lastDig < 5000) dbg("block update " + x + "," + y + "," + z + " -> " + blk + ":" + meta);
-                int r = Remap.block(blk, meta, six);
+                int r = blk(blk, meta);
                 known(x, y, z, r);
                 return pk(0x35).int32(x).byt(y).int32(z).shrt(r >> 4).byt(r & 15).done(); }
             case 0x24: { int x = b.readInt(); int y = b.readShort(); int z = b.readInt(); int b1 = b.readUByte(), b2 = b.readUByte(); int blk = b.readVarInt();
-                return pk(0x36).int32(x).shrt(y).int32(z).byt(b1).byt(b2).shrt(Remap.block(blk, 0, six) >> 4).done(); }
+                return pk(0x36).int32(x).shrt(y).int32(z).byt(b1).byt(b2).shrt(blk(blk, 0) >> 4).done(); }
             case 0x25: return pk(0x37).int32(b.readVarInt()).int32(b.readInt()).int32(b.readInt()).int32(b.readInt()).byt(b.readByte()).done();
             case 0x26: return bulk(b);
             case 0x27: { // explosion
@@ -222,10 +255,12 @@ final class Translator {
                 return o.flt(b.readFloat()).flt(b.readFloat()).flt(b.readFloat()).done();
             }
             case 0x28: { int eff = b.readInt(); int x = b.readInt(); int y = b.readUByte(); int z = b.readInt(); int data = b.readInt(); boolean global = b.readBool();
-                if (eff == 2001) { int r = Remap.block(data & 4095, data >>> 12 & 15, six); data = (r >> 4) | (r & 15) << 12; }
+                if (eff == 2001) { int r = blk(data & 4095, data >>> 12 & 15); data = (r >> 4) | (r & 15) << 12; }
                 if (eff == 1013 || eff == 1018) return null;                    // wither spawn / dragon death sounds (global)
+                if (four && eff == 2005) return null;                           // bone meal particles (1.5)
+                if (four && eff == 1005 && data > 0) data = itm(data, 0) >>> 16; // records
                 return pk(0x3D).int32(eff).int32(x).byt(y).int32(z).int32(data).bool(global).done(); }
-            case 0x29: { String name = Sounds.toLegacy(b.readString(), six); if (name == null) return null;
+            case 0x29: { String name = Sounds.toLegacy(b.readString(), six); if (name == null || (fourOld && name.startsWith("fireworks."))) return null;
                 return pk(0x3E).str16(name).int32(b.readInt()).int32(b.readInt()).int32(b.readInt()).flt(b.readFloat()).byt(b.readUByte()).done(); }
             case 0x2A: { String name = particle(b.readString()); if (name == null) return null;
                 Buf.Out o = pk(0x3F).str16(name);
@@ -242,6 +277,11 @@ final class Translator {
             case 0x2D: { int wid = b.readUByte(), type = b.readUByte(); String title = cut(Chat.toLegacy(b.readString()), 32); int slots = b.readUByte(); boolean use = b.readBool();
                 if (type == 11 && six) return pk(0x64).byt(wid).byt(type).str16(title).byt(slots).bool(use).int32(b.readInt()).done();
                 if (type == 11) { b.readInt(); up.send(0x0D, new Buf.Out().byt(wid).done()); return null; }   // horse inventory: tell the server it's closed
+                if (four) {   // 1.4: no title flag, window types 0-8 only
+                    if (type == 10) { type = 3; if (!use) title = "container.dispenser"; }   // dropper -> dispenser, same slots
+                    if (type > 8) { up.send(0x0D, new Buf.Out().byt(wid).done()); return null; }   // hopper and newer
+                    return pk(0x64).byt(wid).byt(type).str16(title).byt(slots).done();
+                }
                 return pk(0x64).byt(wid).byt(type).str16(title).byt(slots).bool(use).done(); }
             case 0x2E: return pk(0x65).byt(b.readUByte()).done();
             case 0x2F: { Buf.Out o = pk(0x67).byt(b.readByte()).shrt(b.readShort()); slot(b, o); return o.done(); }
@@ -254,6 +294,10 @@ final class Translator {
                 for (int i = 0; i < 4; i++) o.str16(cut(b.readString(), 15));
                 return o.done(); }
             case 0x34: { int map = b.readVarInt(); int len = b.readShort();
+                if (proto < 49) {   // 1.4.2: one-byte length, no scale packets
+                    byte[] d = b.readBytes(len);
+                    return len > 255 || (len > 0 && d[0] == 2) ? null : pk(0x83).shrt(358).shrt(map).byt(len).bytes(d).done();
+                }
                 return pk(0x83).shrt(358).shrt(map).shrt(len).bytes(b.readBytes(len)).done(); }
             case 0x35: { int x = b.readInt(); int y = b.readShort(); int z = b.readInt(); int action = b.readUByte(); int len = b.readShort();
                 if (action == 5 || action > 4) return null;
@@ -409,12 +453,12 @@ final class Translator {
     private String particle(String name) {
         if (name.startsWith("blockcrack_") || name.startsWith("blockdust_")) {
             String[] p = name.split("_");
-            try { int r = Remap.block(Integer.parseInt(p[1]), p.length > 2 ? Integer.parseInt(p[2]) : 0, six); return "tilecrack_" + (r >> 4) + "_" + (r & 15); }
+            try { int r = blk(Integer.parseInt(p[1]), p.length > 2 ? Integer.parseInt(p[2]) : 0); return "tilecrack_" + (r >> 4) + "_" + (r & 15); }
             catch (NumberFormatException e) { return null; }
         }
         if (name.startsWith("iconcrack_")) {
             String[] p = name.split("_");
-            try { return "iconcrack_" + (Remap.item(Integer.parseInt(p[1]), 0, six) >>> 16); }
+            try { return "iconcrack_" + (itm(Integer.parseInt(p[1]), 0) >>> 16); }
             catch (NumberFormatException e) { return null; }
         }
         return switch (name) { case "angryVillager", "happyVillager", "townaura", "fireworksSpark" -> name; default -> name.length() > 64 ? null : name; };
@@ -450,7 +494,7 @@ final class Translator {
         int id = b.readShort();
         if (id < 0) { o.shrt(-1); return; }
         int count = b.readByte(); int damage = b.readShort(); int nbt = b.readShort();
-        int r = Remap.item(id, damage & 0xFFFF, six);
+        int r = itm(id, damage & 0xFFFF);
         o.shrt(r >>> 16).byt(count).shrt((short) (r & 0xFFFF));
         if (nbt <= 0) { o.shrt(-1); return; }
         byte[] tag = Nbt.fixItem(b.readBytes(nbt));                     // player heads: owner compound -> name
@@ -497,6 +541,7 @@ final class Translator {
             } else if (!six && kind != null && (kind == OBJECT + 1 || kind == OBJECT + 10) && index == 19 && type == 3) {
                 type = 2; v = Math.round((Float) v);                             // boat / minecart damage
             }
+            if (fourOld && kind != null && kind == OBJECT + 2 && index == 10 && type == 5) { metaItem = (byte[]) v; continue; }
             entries.add(new Object[]{type, index, v});
         }
         if (health != null && (mob == 63 || mob == 64)) entries.add(new Object[]{2, 16, Math.round(health)}); // dragon / wither bar
@@ -509,7 +554,10 @@ final class Translator {
                 case 2 -> o.int32((Integer) e[2]);
                 case 3 -> o.flt((Float) e[2]);
                 case 4 -> o.str16(cut((String) e[2], 64));
-                case 5 -> o.bytes((byte[]) e[2]);
+                case 5 -> { byte[] it = (byte[]) e[2];
+                    // 1.4.2 metadata items have no NBT: id, then count + damage
+                    if (proto < 49) it = java.util.Arrays.copyOf(it, it[0] < 0 ? 2 : 5);
+                    o.bytes(it); }
                 case 6 -> { int[] p = (int[]) e[2]; o.int32(p[0]).int32(p[1]).int32(p[2]); }
                 default -> {}
             }
@@ -527,7 +575,7 @@ final class Translator {
         ByteArrayOutputStream raw = new ByteArrayOutputStream(data.length);
         remapColumn(data, off, raw, primary, add, dimension == 0, groundUp, cx, cz);
         byte[] z = deflate(raw.toByteArray());
-        return pk(0x33).int32(cx).int32(cz).bool(groundUp).shrt(primary).shrt(add).int32(z.length).bytes(z).done();
+        return pk(0x33).int32(cx).int32(cz).bool(groundUp).shrt(primary).shrt(four ? 0 : add).int32(z.length).bytes(z).done();
     }
 
     private byte[] bulk(Buf b) throws Exception {
@@ -539,8 +587,10 @@ final class Translator {
         ByteArrayOutputStream raw = new ByteArrayOutputStream(data.length);
         for (int i = 0; i < n; i++) remapColumn(data, off, raw, meta[i][2], meta[i][3], sky, true, meta[i][0], meta[i][1]);
         byte[] z = deflate(raw.toByteArray());
-        Buf.Out o = pk(0x38).shrt(n).int32(z.length).bool(sky).bytes(z);
-        for (int[] m : meta) o.int32(m[0]).int32(m[1]).shrt(m[2]).shrt(m[3]);
+        Buf.Out o = pk(0x38).shrt(n).int32(z.length);
+        if (!fourOld) o.bool(sky);                                           // 1.4.2-1.4.5: no flag, sky light always there
+        o.bytes(z);
+        for (int[] m : meta) o.int32(m[0]).int32(m[1]).shrt(m[2]).shrt(four ? 0 : m[3]);
         return o.done();
     }
 
@@ -563,8 +613,8 @@ final class Translator {
                 int id = col[idBase + i] & 0xFF;
                 if (addBase >= 0) id |= nibble(col, addBase, i) << 8;
                 int meta = nibble(col, metaBase, i);
-                if (id < 95 && id != 3 && id != 5 && id != 6 && id != 12 && id != 38) continue;   // fast path: most blocks unchanged
-                int r = Remap.block(id, meta, six);
+                if (id < 95 && id != 3 && id != 5 && id != 6 && id != 12 && id != 38 && !(four && (id == 23 || id == 43 || id == 44))) continue;   // fast path: most blocks unchanged
+                int r = blk(id, meta);
                 col[idBase + i] = (byte) (r >> 4);
                 if (addBase >= 0) setNibble(col, addBase, i, 0);
                 setNibble(col, metaBase, i, r & 15);
@@ -573,9 +623,20 @@ final class Translator {
         }
         if (groundUp) for (int i = biomes - start; i < col.length; i++) col[i] = (byte) Remap.biome(col[i]);
         cacheColumn(cx, cz, col, primary, metas - start, groundUp);
-        out.writeBytes(col);
+        if (!four) out.writeBytes(col);
+        else {
+            // 1.4: no add arrays; 1.4.2-1.4.5 always read sky light, so a sky-less dimension gets zeros
+            int lightEnd = Math.min(col.length, skyl - start);
+            out.write(col, 0, lightEnd);
+            if (sky) out.write(col, lightEnd, Math.min(col.length, adds - start) - lightEnd);
+            else if (fourOld) out.writeBytes(new byte[n * 2048]);
+            if (groundUp && biomes - start < col.length) out.write(col, biomes - start, col.length - (biomes - start));
+        }
         off[0] = end;
     }
+
+    /** A 1.7 velocity short as the byte a 1.4 0x15 carries. */
+    private static int motion(int v) { return Math.max(-128, Math.min(127, Math.round(v * 128f / 8000f))); }
 
     private static int nibble(byte[] a, int base, int i) { int v = a[base + (i >> 1)]; return (i & 1) == 0 ? v & 15 : v >> 4 & 15; }
 
@@ -640,7 +701,7 @@ final class Translator {
                     Buf.Out o = new Buf.Out().int32(px).byt(py).int32(pz).byt(dir);
                     clientSlot(in, o); o.byt(in.readUnsignedByte()).byt(in.readUnsignedByte()).byt(in.readUnsignedByte());
                     up.send(0x08, o.done()); }
-                case 0x10 -> up.send(0x09, new Buf.Out().shrt(in.readShort()).done());
+                case 0x10 -> { int slot = in.readShort(); heldSlot = slot; up.send(0x09, new Buf.Out().shrt(slot).done()); }
                 case 0x12 -> up.send(0x0A, new Buf.Out().int32(in.readInt()).byt(in.readByte()).done());
                 case 0x13 -> { int eid = in.readInt(); int action = in.readByte(); int jump = six ? in.readInt() : 0;
                     if (action >= 1 && action <= (six ? 7 : 5)) up.send(0x0B, new Buf.Out().int32(eid).byt(action).int32(jump).done()); }
