@@ -9,7 +9,11 @@ final class Remap {
     private Remap() {}
 
     /** Block id/meta as 1.5.2 can draw it, packed back as id << 4 | meta. */
-    static int block(int id, int meta) {
+    static int block(int id, int meta) { return block(id, meta, false); }
+
+    /** six: the client is 1.6, which already has stained clay, hay, carpet, hardened clay and coal blocks. */
+    static int block(int id, int meta, boolean six) {
+        if (six && (id == 159 || (id >= 170 && id <= 173))) return id << 4 | (meta & 15);
         switch (id) {
             case 3: if (meta == 2) meta = 0; break;                          // podzol
             case 5: if (meta > 3) meta = 0; break;                           // acacia, dark oak planks
@@ -40,16 +44,18 @@ final class Remap {
                 }
                 break;
             default:
-                if (id > 158) { id = 1; meta = 0; }                          // anything newer: stone
+                if (id > (six ? 173 : 158)) { id = 1; meta = 0; }            // anything newer: stone
         }
         return id << 4 | (meta & 15);
     }
 
     /** Item id/damage as 1.5.2 knows it, packed as id << 16 | damage. */
-    static int item(int id, int damage) {
+    static int item(int id, int damage) { return item(id, damage, false); }
+
+    static int item(int id, int damage, boolean six) {
         if (id < 256) {
             if (id == 0) return 0;
-            int b = block(id, damage);
+            int b = block(id, damage, six);
             int nid = b >> 4, nmeta = b & 15;
             if (nid == 0) { nid = 31; nmeta = 1; }
             // blocks with no item form in 1.5 keep their usual stand-in
@@ -57,13 +63,13 @@ final class Remap {
         }
         switch (id) {
             case 349: case 350: damage = 0; break;                           // fish kinds
-            case 383: if (damage == 100) damage = 92; break;                  // horse egg -> cow egg
-            case 417: case 418: case 419: id = 329; damage = 0; break;       // horse armour -> saddle
-            case 420: id = 287; damage = 0; break;                           // lead -> string
-            case 421: id = 339; damage = 0; break;                           // name tag -> paper
+            case 383: if (damage == 100 && !six) damage = 92; break;          // horse egg -> cow egg
+            case 417: case 418: case 419: if (!six) { id = 329; damage = 0; } break;   // horse armour -> saddle
+            case 420: if (!six) { id = 287; damage = 0; } break;             // lead -> string
+            case 421: if (!six) { id = 339; damage = 0; } break;             // name tag -> paper
             case 422: id = 328; damage = 0; break;                           // command block minecart -> minecart
             default:
-                if (id > 408 && (id < 2256 || id > 2267)) { id = 1; damage = 0; }
+                if (id > (six ? 421 : 408) && (id < 2256 || id > 2267)) { id = 1; damage = 0; }
         }
         return id << 16 | (damage & 0xFFFF);
     }
@@ -89,7 +95,7 @@ final class Remap {
     }
 
     /** Mob types 1.5.2 doesn't have (1.6 horse) become a cow. */
-    static int mob(int type) {
-        return type == 100 ? 92 : type;
+    static int mob(int type, boolean six) {
+        return type == 100 && !six ? 92 : type;
     }
 }

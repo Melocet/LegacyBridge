@@ -32,6 +32,10 @@ import java.util.logging.Level;
 final class Session implements Runnable {
 
     static final int PROTOCOL_1_5_2 = 61;
+    /** Old protocols the bridge speaks: 1.5.2, 1.6.1, 1.6.2, 1.6.4. */
+    static final java.util.Map<Integer, String> SUPPORTED = java.util.Map.of(61, "1.5.2", 73, "1.6.1", 74, "1.6.2", 78, "1.6.4");
+    /** The client's protocol, once known. */
+    int protocol = PROTOCOL_1_5_2;
     private static final KeyPair KEYS;
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -89,23 +93,37 @@ final class Session implements Runnable {
 
     /** 0xFE: answer with the 1.4-1.5 server list kick string. */
     private void ping() throws IOException {
+        // 1.4/1.5 send FE 01; 1.6 adds FA "MC|PingHost" with its protocol right behind it
+        int clientProto = PROTOCOL_1_5_2;
+        try {
+            socket.setSoTimeout(300);
+            if (in.read() == 1 && in.read() == 0xFA) {
+                Buf.readStr16(in, 32);
+                in.readShort();
+                clientProto = in.readUnsignedByte();
+            }
+        } catch (IOException ignored) {
+            // nothing more came: a 1.4/1.5 ping
+        }
+        // answer with the client's own protocol when we speak it, so its list shows the server as compatible
+        int answer = SUPPORTED.containsKey(clientProto) ? clientProto : PROTOCOL_1_5_2;
         Status s = bridge.status;
         String motd = Chat.strip(s.motd()).replace("\0", "");
         if (motd.length() > 60) motd = motd.substring(0, 60);
         // keep the colors when they fit, else plain
         String colored = s.motd().replace("\0", "");
         String line = colored.length() <= 60 ? colored : motd;
-        String reply = "§1\0" + PROTOCOL_1_5_2 + "\0" + "1.5.2" + "\0" + line + "\0" + s.online() + "\0" + s.max();
+        String reply = "§1\0" + answer + "\0" + "1.5.2-26.4" + "\0" + line + "\0" + s.online() + "\0" + s.max();
         writeKick(reply);
     }
 
     private void login() throws Exception {
-        int protocol = in.readUnsignedByte();
+        protocol = in.readUnsignedByte();
         name = Buf.readStr16(in, 16);
         Buf.readStr16(in, 255); // host the player typed
         in.readInt();           // port
-        if (protocol != PROTOCOL_1_5_2) {
-            kick(protocol < PROTOCOL_1_5_2 ? "Outdated client! Please use 1.5.2" : "Outdated server! I'm still on 1.5.2");
+        if (!SUPPORTED.containsKey(protocol)) {
+            kick(protocol < PROTOCOL_1_5_2 ? "Outdated client! Please use 1.5.2 or newer" : "Please use 1.5.2, 1.6.x or 1.7 and newer");
             return;
         }
         if (!name.matches("[A-Za-z0-9_]{1,16}")) { kick("Invalid username"); return; }

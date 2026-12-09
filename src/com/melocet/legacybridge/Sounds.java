@@ -44,10 +44,22 @@ final class Sounds {
     private static final java.util.Set<String> LOGGED = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     /** The 1.5.2 name, or null when 1.5.2 has no such sound. Each new name is logged once, to see what servers send. */
-    static String toLegacy(String name) {
-        String r = map(name.startsWith("minecraft:") ? name.substring(10) : name);
+    static String toLegacy(String name) { return toLegacy(name, false); }
+
+    /** six: the client is 1.6, which uses the 1.6.4 names (no 1.5 renames, horse sounds exist). */
+    static String toLegacy(String name, boolean six) {
+        String n0 = name.startsWith("minecraft:") ? name.substring(10) : name;
+        String r = six ? map16(n0) : map(n0);
         if (r == null && LOGGED.size() < 500 && LOGGED.add(name)) LegacyBridge.LOG.info("sound dropped (no 1.5.2 equivalent): " + name);
         return r;
+    }
+
+    private static String map16(String name) {
+        String n = RENAMED.getOrDefault(name, name);
+        if (n.startsWith("mob.ghast.affectionate") || n.startsWith("random.wood") || n.startsWith("mob.villager.default")) n = name;   // keep 1.6 spelling
+        if (RENAMED.containsKey(name) && RENAMED.get(name).contains(" ")) n = name;
+        if (n.startsWith("game.") || n.startsWith("music.") || n.startsWith("records.") || n.contains(":")) return null;
+        return n.length() > 64 ? null : n;
     }
 
     private static String map(String name) {
