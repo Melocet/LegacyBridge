@@ -103,6 +103,15 @@ Old clients download skins from `skins.minecraft.net`, which Mojang shut down, s
 
 Everyone else sees old players with their real skin, because the server gets it from Mojang.
 
+## Best results: keep play between y=0 and y=255
+
+Old clients only know a world from y=0 to y=255. For the most stable game, build your server so nobody goes outside that range:
+
+- **Bedrock at y=0:** put a bedrock floor at y=0 so nobody can dig or fall below it. ViaBackwards' `bedrock-at-y-0` option only draws a fake floor for old players; a real one also stops modern players from going down there.
+- **Nothing above 255:** don't let players build or fly above y=255 (a world border plugin, a region plugin, or a custom dimension with `min_y: 0` and `height: 256` does it).
+
+Then old and new players see the same world and old players run into no problems. That makes LegacyBridge a great fit for minigame servers, lobbies and other maps built in that range.
+
 ## Possible problems
 
 - **Old players can't chat on an online-mode Paper server.** Paper's `enforce-secure-profile=true` wants signed chat, and old clients can't sign. Set `enforce-secure-profile=false` in `server.properties`.
