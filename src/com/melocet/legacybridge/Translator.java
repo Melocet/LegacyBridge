@@ -40,6 +40,10 @@ final class Translator {
     /** Map ids the client has data for: old clients crash drawing a map they have no data for. */
     private final java.util.Set<Integer> knownMaps = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
+    /** The vehicle this player rides (-1 none), and whether it is sneaking: for 1.5 steering. */
+    private volatile int vehicle = -1;
+    private volatile boolean sneaking;
+
     /** When the last chat line went to the client. */
     private volatile long lastChat;
 
@@ -127,7 +131,7 @@ final class Translator {
             case 0x01: { // join game
                 int eid = b.readInt(); int gm = b.readUByte(); int dim = b.readByte(); int diff = b.readUByte(); int max = b.readUByte();
                 String lt = levelType(b.readString());
-                playerEid = eid; dimension = dim; lastGameMode = gm & 7; kinds.clear(); playerPos.clear(); knownMaps.clear(); columns.clear(); kinds.put(eid, PLAYER); rainFlag = rainShown = false; rainLevel = -1;
+                playerEid = eid; dimension = dim; lastGameMode = gm & 7; kinds.clear(); playerPos.clear(); vehicle = -1; knownMaps.clear(); columns.clear(); kinds.put(eid, PLAYER); rainFlag = rainShown = false; rainLevel = -1;
                 return pk(0x01).int32(eid).str16(lt).byt(gm).byt(dim).byt(diff).byt(0).byt(Math.min(max, 127)).done();
             }
             case 0x02: { // chat
@@ -159,7 +163,7 @@ final class Translator {
                 lastGameMode = gm & 7;
                 boolean wasRaining = rainShown;
                 lastRespawn = System.currentTimeMillis();
-                dimension = dim; kinds.clear(); playerPos.clear(); knownMaps.clear(); kinds.put(playerEid, PLAYER); rainFlag = rainShown = false; rainLevel = -1; knownBlocks.clear(); columns.clear();
+                dimension = dim; kinds.clear(); playerPos.clear(); vehicle = -1; knownMaps.clear(); kinds.put(playerEid, PLAYER); rainFlag = rainShown = false; rainLevel = -1; knownBlocks.clear(); columns.clear();
                 client.send(pk(0x09).int32(dim).byt(diff).byt(gm).shrt(256).str16(lt).done());
                 // 1.5.2 keeps its world (and weather) on a respawn into the same dimension: stop old rain
                 if (wasRaining) client.send(pk(0x46).byt(2).byt(0).done());
@@ -202,6 +206,7 @@ final class Translator {
                 if (type == 70) { int r = blk(data & 0xFFFF, data >>> 16 & 15); data = (r >> 4) | (r & 15) << 16; }
                 if (type == 10 && data > 5) data = 0;                           // command block minecart
                 kinds.put(eid, OBJECT + type);
+                y += vehicleLift(type);
                 if (four && type == 10) { type = data == 1 || data == 5 ? 11 : data == 2 ? 12 : 10; data = 0; }   // 1.4: one type per minecart
                 if (fourOld && type == 76) return null;                         // firework rocket (1.4.6+)
                 if (fourOld && type == 2) { pendingItems.put(eid, new int[]{x, y, z, vx, vy, vz}); return null; }   // sent as 0x15 with its item
@@ -243,10 +248,12 @@ final class Translator {
             case 0x17: { int eid = b.readInt(); byte dx = b.readByte(), dy = b.readByte(), dz = b.readByte(); moved(eid, dx, dy, dz);
                 return pk(0x21).int32(eid).byt(dx).byt(dy).byt(dz).byt(b.readByte()).byt(b.readByte()).done(); }
             case 0x18: { int eid = b.readInt(), x = b.readInt(), y = b.readInt(), z = b.readInt(); if (playerPos.containsKey(eid)) playerPos.put(eid, new int[]{x, y, z});
+                Integer vk = kinds.get(eid); if (vk != null && vk <= OBJECT + 200 && vk > OBJECT) y += vehicleLift(vk - OBJECT);
                 return pk(0x22).int32(eid).int32(x).int32(y).int32(z).byt(b.readByte()).byt(b.readByte()).done(); }
             case 0x19: return pk(0x23).int32(b.readInt()).byt(b.readByte()).done();
             case 0x1A: return pk(0x26).int32(b.readInt()).byt(b.readByte()).done();
             case 0x1B: { int e = b.readInt(), v = b.readInt(); boolean leash = b.readBool();
+                if (e == playerEid && !leash) { vehicle = v; dbg(v < 0 ? "dismounted" : "riding " + v); }
                 if (six) return pk(0x27).int32(e).int32(v).bool(leash).done();
                 return leash ? null : pk(0x27).int32(e).int32(v).done(); }
             case 0x1C: { int eid = b.readInt(); Buf.Out o = pk(0x28).int32(eid); metaItem = null; int n = meta(b, o, eid, false);
@@ -751,6 +758,12 @@ final class Translator {
                     up.send(0x04, new Buf.Out().dbl(x).dbl(y).dbl(st).dbl(z).bool(og).done()); }
                 case 0x0C -> up.send(0x05, new Buf.Out().flt(in.readFloat()).flt(in.readFloat()).bool(in.readBoolean()).done());
                 case 0x0D -> { double x = in.readDouble(), y = in.readDouble(), st = in.readDouble(), z = in.readDouble();
+                    if (y == -999 && st == -999) {   // riding: x and z are the player's motion; 1.5 sends no steer packet
+                        float yaw = in.readFloat(), pitch = in.readFloat(); boolean og = in.readBoolean();
+                        up.send(0x06, new Buf.Out().dbl(x).dbl(y).dbl(st).dbl(z).flt(yaw).flt(pitch).bool(og).done());
+                        if (!six && vehicle >= 0) steer(x, z, yaw);
+                        break;
+                    }
                     myX = x; myY = y; myZ = z;
                     if (++moves % 100 == 1) dbg(String.format("client pos+look %.2f %.2f (stance %.2f) %.2f", x, y, st, z));
                     up.send(0x06, new Buf.Out().dbl(x).dbl(y).dbl(st).dbl(z).flt(in.readFloat()).flt(in.readFloat()).bool(in.readBoolean()).done()); }
@@ -775,6 +788,9 @@ final class Translator {
                 case 0x10 -> { int slot = in.readShort(); heldSlot = slot; up.send(0x09, new Buf.Out().shrt(slot).done()); }
                 case 0x12 -> up.send(0x0A, new Buf.Out().int32(in.readInt()).byt(in.readByte()).done());
                 case 0x13 -> { int eid = in.readInt(); int action = in.readByte(); int jump = six ? in.readInt() : 0;
+                    if (action == 1) sneaking = true; else if (action == 2) sneaking = false;
+                    // 1.5 and older get off a vehicle by sneaking; newer servers want the steer packet's dismount flag
+                    if (action == 1 && !six && vehicle >= 0) up.send(0x0C, new Buf.Out().flt(0f).flt(0f).bool(false).bool(true).done());
                     if (action >= 1 && action <= (six ? 7 : 5)) up.send(0x0B, new Buf.Out().int32(eid).byt(action).int32(jump).done()); }
                 case 0x1B -> { if (cp == 22) { Buf.readFully(in, 18); break; }        // 1.0's unused position packet
                     if (!six) throw new IOException("0x1b from a 1.5 client");
@@ -866,6 +882,23 @@ final class Translator {
         Buf.Out o = pk(0x83).shrt(358).shrt(map);
         if (proto < 49) o.byt(1); else o.shrt(1);
         client.send(o.byt(1).done());   // an icon update with no icons: creates the map on the client
+    }
+
+    /**
+     * Old clients put a boat's or minecart's position in its middle, modern servers at its bottom:
+     * lift them by half their height (boat 0.6, minecart 0.7) in 1/32 blocks, or they sink.
+     */
+    private static int vehicleLift(int type) {
+        return type == 1 ? 10 : type == 10 ? 11 : 0;
+    }
+
+    /** Turns a 1.5 rider's motion into the steer packet newer servers drive boats and minecarts with. */
+    private void steer(double mx, double mz, float yaw) throws IOException {
+        double r = Math.toRadians(yaw);
+        double fwd = -Math.sin(r) * mx + Math.cos(r) * mz, side = Math.cos(r) * mx + Math.sin(r) * mz;
+        float f = Math.abs(fwd) < 0.003 ? 0f : fwd > 0 ? 0.98f : -0.98f;
+        float sd = Math.abs(side) < 0.003 ? 0f : side > 0 ? 0.98f : -0.98f;
+        up.send(0x0C, new Buf.Out().flt(sd).flt(f).bool(false).bool(sneaking).done());
     }
 
     private void moved(int eid, byte dx, byte dy, byte dz) {

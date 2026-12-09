@@ -27,7 +27,7 @@ public class TestClient152 {
     static final List<String> chat = new ArrayList<>();
     static int dimension;
     static double px, py, pz;
-    static boolean spawned, placed, opened, closed, cleared; static int drops; static long openedAt; static int lastClick;
+    static boolean spawned, placed, opened, closed, cleared; static int drops; static long openedAt; static int lastClick; static int rideTicks; static long lastRide;
     static long chatAt;
     static final java.util.Set<Integer> maps = new java.util.HashSet<>(); static int mapPackets;
     static int openWid = -1, action = 0, mobEid = 0, hits = 0; static long hitAt;
@@ -128,6 +128,12 @@ public class TestClient152 {
                 // DROP=n: press Q n times, 3 s after joining
                 if (chatted && System.getenv("DROP") != null && drops < Integer.parseInt(System.getenv("DROP")) && System.currentTimeMillis() - chatAt > 3000 + drops * 500L) {
                     out.writeByte(0x0E); out.writeByte(4); out.writeInt(0); out.writeByte(0); out.writeInt(0); out.writeByte(0); out.flush(); drops++; System.out.println("Q");
+                }
+                // RIDE=1: after the right click, drive forward (yaw 0 = +z) for 4 s, then sneak to get off
+                if (System.getenv("RIDE") != null && hits > 0 && System.currentTimeMillis() - hitAt > 500 && rideTicks < 40 && System.currentTimeMillis() - lastRide > 100) {
+                    out.writeByte(0x0D); out.writeDouble(0); out.writeDouble(-999); out.writeDouble(-999); out.writeDouble(0.1); out.writeFloat(0); out.writeFloat(0); out.writeBoolean(false); out.flush();
+                    rideTicks++; lastRide = System.currentTimeMillis();
+                    if (rideTicks == 40) { out.writeByte(0x13); out.writeInt(0); out.writeByte(1); out.flush(); System.out.println("SNEAK"); }
                 }
                 // CHEST=x,y,z: right-click that block 3 s after joining (CLICKS then picks slots in the window it opens)
                 if (chatted && !opened && System.getenv("CHEST") != null && System.currentTimeMillis() - chatAt > 3000) {
