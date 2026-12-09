@@ -25,7 +25,7 @@ public final class LegacyBridge {
 
     /** Set by the platform to its own plugin logger. */
     public static volatile Logger LOG = Logger.getLogger("LegacyBridge");
-    static volatile boolean DEBUG = Boolean.getBoolean("legacybridge.debug");
+    public static volatile boolean DEBUG = Boolean.getBoolean("legacybridge.debug");
 
     /** Every old protocol the bridge can speak, oldest first. */
     static final Map<String, Integer> PROTOCOLS = new LinkedHashMap<>();

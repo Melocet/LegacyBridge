@@ -122,7 +122,7 @@ public class TestClient152 {
                 }
                 // ATTACK=n: hit the first mob seen n times, one second apart, from 3 s after joining
                 if (chatted && mobEid != 0 && System.getenv("ATTACK") != null && hits < Integer.parseInt(System.getenv("ATTACK")) && System.currentTimeMillis() - chatAt > 3000 && System.currentTimeMillis() - hitAt > 1000) {
-                    out.writeByte(0x12); out.writeInt(0); out.writeByte(1); out.writeByte(0x07); out.writeInt(0); out.writeInt(mobEid); out.writeBoolean(true); out.flush();
+                    out.writeByte(0x12); out.writeInt(0); out.writeByte(1); out.writeByte(0x07); out.writeInt(0); out.writeInt(mobEid); out.writeBoolean(System.getenv("RIGHT") == null); out.flush();
                     hits++; hitAt = System.currentTimeMillis(); System.out.println("HIT " + mobEid);
                 }
                 // DROP=n: press Q n times, 3 s after joining
@@ -175,7 +175,7 @@ public class TestClient152 {
             case 0x12 -> skip(5);
             case 0x14 -> { in.readInt(); String n = str(in); if (n.length() > 16) problems.add("player name > 16"); skip(14); int item = in.readUnsignedShort(); checkItem(item); if (proto > 29 && meta() == 0) problems.add("0x14 player spawn with empty metadata"); }
             case 0x16 -> skip(8);
-            case 0x17 -> { in.readInt(); int t = in.readUnsignedByte(); if (fourOld() && (t == 2 || t == 76)) problems.add("object type " + t + " sent to " + proto); if (four() && t == 10) { } skip(fourOld() ? 12 : 14); int d = in.readInt(); if (d > 0) skip(6); if (System.getenv("LOG_BLOCKS") != null) System.out.println("OBJECT " + t + " data " + d); if (four() && t == 10 && d != 0) problems.add("minecart data " + d); }
+            case 0x17 -> { int oeid = in.readInt(); int t = in.readUnsignedByte(); if (String.valueOf(t).equals(System.getenv("FRAME")) && mobEid == 0) { mobEid = oeid; System.out.println("FRAME " + oeid); } if (fourOld() && (t == 2 || t == 76)) problems.add("object type " + t + " sent to " + proto); if (four() && t == 10) { } skip(fourOld() ? 12 : 14); int d = in.readInt(); if (d > 0) skip(6); if (System.getenv("LOG_BLOCKS") != null) System.out.println("OBJECT " + t + " data " + d); if (four() && t == 10 && d != 0) problems.add("minecart data " + d); }
             case 0x18 -> { int meid = in.readInt(); int t = in.readUnsignedByte(); if (mobEid == 0 && String.valueOf(t).equals(System.getenv().getOrDefault("ATTACKTYPE", String.valueOf(t)))) mobEid = meid; if (System.getenv("ATTACK") != null) System.out.println("MOB " + meid + " type " + t); if (t == 100 && !six()) problems.add("horse mob sent"); if (old() && t >= 64 && t <= 66) problems.add("mob " + t); if (proto < 29 && (t == 98 || t == 99)) problems.add("mob " + t); skip(proto < 29 ? 14 : proto == 29 ? 15 : 21); if (meta() == 0) problems.add("0x18 mob spawn with empty metadata (crashes real clients)"); }
             case 0x19 -> { in.readInt(); str(in); skip(16); }
             case 0x1A -> skip(18);
@@ -274,7 +274,7 @@ public class TestClient152 {
         for (int count = 0; ; count++) {
             int k = in.readUnsignedByte(); if (k == 0x7F) return count;
             switch (k >> 5) {
-                case 0 -> skip(1); case 1 -> skip(2); case 2, 3 -> skip(4); case 4 -> str(in); case 5 -> { if (old()) { int id = in.readShort(); if (id >= 0) checkItem(id); skip(3); } else if (proto < 49) { int id = in.readShort(); if (id >= 0) { checkItem(id); skip(3); } } else slot(); } case 6 -> skip(12);
+                case 0 -> skip(1); case 1 -> skip(2); case 2, 3 -> skip(4); case 4 -> str(in); case 5 -> { if (old()) { int id = in.readShort(); if (id >= 0) checkItem(id); skip(3); } else if (proto < 49) { int id = in.readShort(); if (id >= 0) { checkItem(id); skip(3); } } else { String it = slot(); if (System.getenv("FRAME") != null) System.out.println("META ITEM index " + (k & 31) + " = " + it); } } case 6 -> skip(12);
                 default -> throw new IOException("bad meta type " + (k >> 5));
             }
         }

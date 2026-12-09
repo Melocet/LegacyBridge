@@ -40,6 +40,9 @@ final class Translator {
     /** Map ids the client has data for: old clients crash drawing a map they have no data for. */
     private final java.util.Set<Integer> knownMaps = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
+    /** When the last chat line went to the client. */
+    private volatile long lastChat;
+
     /** The player's own inventory (window 0) as last sent to the client, in the client's slot format. */
     private final byte[][] inv = new byte[45][];
 
@@ -129,6 +132,10 @@ final class Translator {
             }
             case 0x02: { // chat
                 String raw = b.readString(); if (LegacyBridge.DEBUG) dbg("chat " + raw);
+                // Paper's fallback when Via cancelled a chat packet it had already sent its own version of
+                long now = System.currentTimeMillis();
+                if (raw.contains("Can't deliver chat message, check server logs") && now - lastChat < 250) return null;
+                lastChat = now;
                 String text = Chat.toLegacy(raw);
                 if (six) { client.send(pk(0x03).str16(cut(Chat.jsonText(text), 32767)).done()); return null; }   // 1.6: JSON, one message
                 for (String line : chatLines(text)) client.send(pk(0x03).str16(line).done());
@@ -730,6 +737,12 @@ final class Translator {
                 case 0x00 -> up.send(0x00, new Buf.Out().int32(in.readInt()).done());
                 case 0x03 -> up.send(0x01, new Buf.Out().str(Chat.clientChat(Buf.readStr16(in, 256))).done());
                 case 0x07 -> { in.readInt(); int target = in.readInt(); int btn = in.readByte();
+                    dbg("use entity " + target + (btn == 0 ? " (right click)" : " (attack)"));
+                    // Right click: since 26.1 servers only take an interaction with a click point (the old
+                    // "interact at"), and ViaBackwards drops one without. Via carries the 1.7 mouse byte
+                    // straight into the 1.8 action, so send action 2 with a point (centre of the entity),
+                    // then the plain one for older servers, like modern clients do.
+                    if (btn == 0) up.send(0x02, new Buf.Out().int32(target).byt(2).flt(0f).flt(0.5f).flt(0f).done());
                     up.send(0x02, new Buf.Out().int32(target).byt(btn).done()); }
                 case 0x0A -> up.send(0x03, new Buf.Out().bool(in.readBoolean()).done());
                 case 0x0B -> { double x = in.readDouble(), y = in.readDouble(), st = in.readDouble(), z = in.readDouble(); boolean og = in.readBoolean();

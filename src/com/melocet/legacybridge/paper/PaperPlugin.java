@@ -105,6 +105,11 @@ public final class PaperPlugin extends JavaPlugin implements Listener, Platform 
 
     // ---- logins from the bridge ----
 
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onInteractDebug(org.bukkit.event.player.PlayerInteractEntityEvent e) {
+        if (LegacyBridge.DEBUG) getLogger().info("[debug] " + e.getPlayer().getName() + " right-clicked " + e.getRightClicked().getType() + " with " + e.getHand() + (e.isCancelled() ? " (cancelled)" : ""));
+    }
+
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onHandshake(PlayerHandshakeEvent e) {
         LegacyBridge b = bridge;
