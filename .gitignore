@@ -1,0 +1,6 @@
+out/
+ref/
+*.jar
+*.out
+test-pending/
+testextra/nbtout/
