@@ -29,7 +29,7 @@ public class TestClient152 {
     static double px, py, pz;
     static boolean spawned, placed, opened, closed, cleared; static int drops; static long openedAt; static int lastClick;
     static long chatAt;
-    static final java.util.Set<Integer> maps = new java.util.HashSet<>();
+    static final java.util.Set<Integer> maps = new java.util.HashSet<>(); static int mapPackets;
     static int openWid = -1, action = 0, mobEid = 0, hits = 0; static long hitAt;
     static java.util.List<Integer> clicks = new java.util.ArrayList<>(java.util.Arrays.stream(System.getenv().getOrDefault("CLICKS", "").split(",")).filter(x -> !x.isEmpty()).map(Integer::valueOf).toList());
     static int proto = Integer.parseInt(System.getenv().getOrDefault("PROTO", "61"));
@@ -152,7 +152,7 @@ public class TestClient152 {
         s.close();
         System.out.println("PACKETS (id:count): " + seen);
         System.out.println("CHAT: " + chat);
-        System.out.println("PROBLEMS (" + problems.size() + "): " + (problems.size() > 20 ? problems.subList(0, 20) + " ..." : problems));
+        System.out.println("MAP PACKETS " + mapPackets); System.out.println("PROBLEMS (" + problems.size() + "): " + (problems.size() > 20 ? problems.subList(0, 20) + " ..." : problems));
     }
 
     static void read(int id) throws Exception {
@@ -222,13 +222,14 @@ public class TestClient152 {
             case 0x65 -> System.out.println("CLOSE " + in.readUnsignedByte());
             case 0x67 -> { int w = in.readByte(); int sl = in.readShort(); String it = slot(); if (System.getenv("CHEST") != null || System.getenv("CLEAR") != null || System.getenv("DROP") != null) System.out.println("SET SLOT w" + w + " #" + sl + " = " + it); }
             case 0x68 -> { int w = in.readUnsignedByte(); int n = in.readShort(); StringBuilder sb = new StringBuilder(); for (int i = 0; i < n; i++) { String it = slot(); if (!it.equals("-")) sb.append(" #").append(i).append("=").append(it); }
-                if (System.getenv("CHEST") != null) System.out.println("ITEMS w" + w + " (" + n + " slots):" + sb);
+                if (System.getenv("CHEST") != null || System.getenv("SLOTS") != null) System.out.println("ITEMS w" + w + " (" + n + " slots):" + sb);
 }
             case 0x69 -> skip(5);
             case 0x6A -> { int w = in.readUnsignedByte(); int act = in.readShort(); boolean ok = in.readBoolean(); if (System.getenv("CHEST") != null) System.out.println("CONFIRM w" + w + " action " + act + " " + (ok ? "accepted" : "REJECTED")); }
             case 0x6B -> { skip(2); slot(); }
             case 0x82 -> { skip(10); for (int i = 0; i < 4; i++) if (str(in).length() > 15) problems.add("sign line > 15"); }
-            case 0x83 -> { in.readShort(); maps.add((int) in.readShort()); skip(proto < 49 ? in.readUnsignedByte() : in.readUnsignedShort()); }
+            case 0x83 -> { in.readShort(); maps.add((int) in.readShort()); byte[] md = bytes(proto < 49 ? in.readUnsignedByte() : in.readUnsignedShort()); mapPackets++;
+                if (md.length > 3 && md[0] == 0) for (int i = 3; i < md.length; i++) if ((md[i] & 255) >> 2 > 13) { problems.add("map color " + ((md[i] & 255) >> 2) + " (old clients know 0-13, crashes them)"); break; } }
             case 0x84 -> { if (proto < 29) throw new IOException("0x84 sent to " + proto); if (proto == 29) { skip(23); break; } skip(11); int n = in.readShort(); if (n > 0) skip(n); }
             case 0xC8 -> skip(six() ? 8 : 5);
             case 0xC9 -> { if (str(in).length() > 16) problems.add("list name > 16"); skip(3); }

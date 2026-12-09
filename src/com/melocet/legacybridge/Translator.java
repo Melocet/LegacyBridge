@@ -337,11 +337,11 @@ final class Translator {
                 for (int i = 0; i < 4; i++) o.str16(cut(b.readString(), 15));
                 return o.done(); }
             case 0x34: { int map = b.readVarInt(); int len = b.readShort(); knownMaps.add(map);
-                if (proto < 49) {   // 1.4.2: one-byte length, no scale packets
-                    byte[] d = b.readBytes(len);
+                byte[] d = b.readBytes(len);
+                if (len > 3 && d[0] == 0) Remap.mapColors(d, 3);   // pixels: old clients know 14 colors and crash on the rest
+                if (proto < 49)   // 1.4.2: one-byte length, no scale packets
                     return len > 255 || (len > 0 && d[0] == 2) ? null : pk(0x83).shrt(358).shrt(map).byt(len).bytes(d).done();
-                }
-                return pk(0x83).shrt(358).shrt(map).shrt(len).bytes(b.readBytes(len)).done(); }
+                return pk(0x83).shrt(358).shrt(map).shrt(len).bytes(d).done(); }
             case 0x35: { int x = b.readInt(); int y = b.readShort(); int z = b.readInt(); int action = b.readUByte(); int len = b.readShort();
                 if (action == 5 || action > 4) return null;
                 byte[] tag = len > 0 ? b.readBytes(len) : null;
