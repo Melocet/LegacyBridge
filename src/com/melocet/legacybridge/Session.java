@@ -301,6 +301,7 @@ final class Session implements Runnable {
 
     /** One whole 1.5.2 packet (id + body), written atomically. */
     synchronized void send(byte[] packet) throws IOException {
+        if (kicked) return;
         if (down != null) { down.send(packet); return; }
         out.write(packet);
         out.flush();
@@ -308,6 +309,7 @@ final class Session implements Runnable {
 
     /** Raw bytes in the client's own format (from {@link Down}). */
     void write(byte[] packet) throws IOException {
+        if (kicked) return;
         out.write(packet);
         out.flush();
     }
@@ -322,13 +324,22 @@ final class Session implements Runnable {
         out.writeChars(s);
     }
 
+    /**
+     * Set once a kick went out. Old clients shut their connection down on the first 0xFF and crash
+     * (NPE on the closed connection) if a second one follows, so nothing is sent after it.
+     */
+    private volatile boolean kicked;
+
     synchronized void kick(String reason) throws IOException {
+        if (kicked) return;
         if (down != null) reason = down.text(reason);
         int max = protocol == 22 ? 100 : 256;
         writeKick(reason.length() > max ? reason.substring(0, max) : reason);
     }
 
     private void writeKick(String reason) throws IOException {
+        if (kicked) return;
+        kicked = true;
         out.writeByte(0xFF);
         writeStr16(reason);
         out.flush();
