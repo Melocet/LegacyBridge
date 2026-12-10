@@ -27,7 +27,7 @@ public class TestClient152 {
     static final List<String> chat = new ArrayList<>();
     static int dimension;
     static double px, py, pz;
-    static boolean spawned, placed, opened, closed, cleared; static int drops; static long openedAt; static int lastClick; static boolean chestPlaced; static int rideTicks, teleports; static long lastRide; static boolean movedAfter;
+    static boolean spawned, placed, opened, closed, cleared; static int drops; static long openedAt; static int lastClick; static boolean chestPlaced; static int kicks; static int rideTicks, teleports; static long lastRide; static boolean movedAfter;
     static long chatAt;
     static final java.util.Set<Integer> maps = new java.util.HashSet<>(); static int mapPackets;
     static int openWid = -1, action = 0, mobEid = 0, hits = 0; static long hitAt;
@@ -265,7 +265,9 @@ public class TestClient152 {
             case 0xD1 -> { if (four()) throw new IOException("scoreboard sent to 1.4"); str(in); int m = in.readByte(); if (m == 0 || m == 2) { str(in); str(in); str(in); in.readByte(); }
                 if (m == 0 || m == 3 || m == 4) { int n = in.readShort(); for (int i = 0; i < n; i++) str(in); } }
             case 0xFA -> { if (proto == 22) throw new IOException("0xFA sent to 1.0"); String ch = str(in); if (ch.length() > 16) problems.add("channel > 16"); int n = in.readShort(); if (n > 0) skip(n); }
-            case 0xFF -> { String r = str(in); problems.add("kicked: " + r); throw new EOFException(); }
+            case 0xFF -> { String r = str(in); problems.add("kicked: " + r); kicks++;
+                if (System.getenv("KICKS") == null) throw new EOFException();
+                System.out.println("KICK #" + kicks + ": " + r); }   // KICKS: keep reading, a second kick crashes real old clients
             default -> throw new IOException("UNKNOWN S->C id 0x" + Integer.toHexString(id) + " (stream lost)");
         }
     }
