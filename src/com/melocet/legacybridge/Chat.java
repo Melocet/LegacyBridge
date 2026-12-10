@@ -65,6 +65,21 @@ final class Chat {
         return n != null ? n : id.replaceAll("([a-z])([A-Z])", "$1 $2");
     }
 
+    /** A bare entity name key (a villager's trade window: entity.minecraft.villager.librarian, maybe cut short) in English. */
+    static String entityKey(String s) {
+        if (s == null || !s.startsWith("entity.") || !s.matches("[a-z0-9_.]+")) return s;
+        String t = TEXTS.get(s);
+        if (t != null) return t;
+        // Via cuts 1.7 window titles to 32 characters: entity.minecraft.villager.librar(ian)
+        String only = null;
+        for (var e : TEXTS.entrySet()) {
+            if (!e.getKey().startsWith(s)) continue;
+            if (only != null) return s;
+            only = e.getValue();
+        }
+        return only != null ? only : s;
+    }
+
     /** A 1.7 chat JSON string to one § line. Plain text that isn't JSON passes through. */
     static String toLegacy(String json) {
         if (json == null) return "";
