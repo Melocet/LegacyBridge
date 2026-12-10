@@ -10,7 +10,7 @@ import java.util.zip.Deflater;
 import java.util.zip.Inflater;
 
 /**
- * The last step for 1.3.x (39), 1.2.5 (29), 1.1 (23) and 1.0 (22) clients: the {@link Translator} writes the
+ * The last step for 1.3.x (39), 1.2.4-1.2.5 (29), 1.2.1-1.2.3 (28), 1.1 (23) and 1.0 (22) clients: the {@link Translator} writes the
  * 1.4.2 stream, this rewrites each 1.4.2 packet into the client's own format (spec/142-to-10.md).
  * Block and item ids are already the client's (Remap.blockOld/itemOld); this changes layouts, drops what the
  * client lacks (an unknown packet id kills these clients) and rebuilds chunks.

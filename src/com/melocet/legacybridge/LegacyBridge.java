@@ -32,6 +32,10 @@ public final class LegacyBridge {
     final String legacyMotd;
     /** 1.0/1.1 clients colour grass and pick rain or snow from a world seed the modern stream lacks. */
     final long legacySeed;
+    /** Told to old players who right-click a boat, minecart or horse (they can't ride them); empty says nothing. */
+    final String msgNoVehicles;
+    /** Extra logging ("[debug name] ..."): -Dlegacybridge.debug=true or debug=true in the properties. */
+    public static volatile boolean DEBUG = Boolean.getBoolean("legacybridge.debug");
     final Status status;
 
     LegacyBridge(Properties p) {
@@ -47,6 +51,8 @@ public final class LegacyBridge {
         // empty = take the proxy's MOTD
         legacyMotd = p.getProperty("legacy-motd", "§6§lSplitCraft §r§7- §aBase Build §7& §bCreative");
         legacySeed = Long.parseLong(p.getProperty("legacy-seed", "0").trim());
+        msgNoVehicles = p.getProperty("no-vehicles-message", "§7Boats, minecarts and horses don't work with your Minecraft version.");
+        if (Boolean.parseBoolean(p.getProperty("debug", "false"))) DEBUG = true;
         status = new Status(this);
     }
 

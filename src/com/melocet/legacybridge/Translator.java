@@ -33,6 +33,31 @@ final class Translator {
     private volatile double lastX = Double.NaN, lastEye, lastZ;
     private volatile int digX = Integer.MIN_VALUE, digY, digZ;
     private float rainLevel = -1;
+    /** Where this player's feet are (from its own moves), and other players' feet in 1/32 blocks: for attack sounds. */
+    private volatile double myX = Double.NaN, myY, myZ;
+    private final Map<Integer, int[]> playerPos = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Map ids the client has data for: old clients crash drawing a map they have no data for. */
+    private final java.util.Set<Integer> knownMaps = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** Boats and rideable minecarts in view, which old players are kept out of; when they were last told. */
+    private final java.util.Set<Integer> rideable = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private volatile long vehicleNote;
+
+    /** The vehicle this player rides (-1 none), and whether it is sneaking: for 1.5 steering. */
+    private volatile int vehicle = -1;
+    private volatile boolean sneaking;
+
+    /** When the last chat line went to the client. */
+    private volatile long lastChat;
+
+    /** The player's own inventory (window 0) as last sent to the client, in the client's slot format. */
+    private final byte[][] inv = new byte[45][];
+
+    /** Blocks the client just tried to place, for their sound: x, y, z, clicked x, y, z, block id, time. */
+    private final java.util.Deque<long[]> placing = new java.util.concurrent.ConcurrentLinkedDeque<>();
+    /** Logged the "below y=0" warning for this player. */
+    private boolean warnedLow;
 
     /** What each entity is, for metadata: > 0 mob type, PLAYER, or OBJECT + object type. */
     private static final int PLAYER = -1;
@@ -72,7 +97,7 @@ final class Translator {
     String lastKick() { return lastKick; }
 
     private void dbg(String what) {
-        if (Boolean.getBoolean("legacybridge.debug")) LegacyBridge.LOG.info("[debug " + client.name + "] " + what);
+        if (LegacyBridge.DEBUG) LegacyBridge.LOG.info("[debug " + client.name + "] " + what);
     }
 
     // =====================================================================================
@@ -110,11 +135,16 @@ final class Translator {
             case 0x01: { // join game
                 int eid = b.readInt(); int gm = b.readUByte(); int dim = b.readByte(); int diff = b.readUByte(); int max = b.readUByte();
                 String lt = levelType(b.readString());
-                playerEid = eid; dimension = dim; lastGameMode = gm & 7; kinds.clear(); columns.clear(); kinds.put(eid, PLAYER); rainFlag = rainShown = false; rainLevel = -1;
+                playerEid = eid; dimension = dim; lastGameMode = gm & 7; kinds.clear(); playerPos.clear(); rideable.clear(); vehicle = -1; knownMaps.clear(); columns.clear(); kinds.put(eid, PLAYER); rainFlag = rainShown = false; rainLevel = -1;
                 return pk(0x01).int32(eid).str16(lt).byt(gm).byt(dim).byt(diff).byt(0).byt(Math.min(max, 127)).done();
             }
             case 0x02: { // chat
-                String text = Chat.toLegacy(b.readString());
+                String raw = b.readString(); if (LegacyBridge.DEBUG) dbg("chat " + raw);
+                // Paper's fallback when Via cancelled a chat packet it had already sent its own version of
+                long now = System.currentTimeMillis();
+                if (raw.contains("Can't deliver chat message, check server logs") && now - lastChat < 250) return null;
+                lastChat = now;
+                String text = Chat.toLegacy(raw);
                 if (six) { client.send(pk(0x03).str16(cut(Chat.jsonText(text), 32767)).done()); return null; }   // 1.6: JSON, one message
                 for (String line : chatLines(text)) client.send(pk(0x03).str16(line).done());
                 return null;
@@ -137,18 +167,33 @@ final class Translator {
                 lastGameMode = gm & 7;
                 boolean wasRaining = rainShown;
                 lastRespawn = System.currentTimeMillis();
-                dimension = dim; kinds.clear(); kinds.put(playerEid, PLAYER); rainFlag = rainShown = false; rainLevel = -1; knownBlocks.clear(); columns.clear();
+                dimension = dim; kinds.clear(); playerPos.clear(); rideable.clear(); vehicle = -1; knownMaps.clear(); kinds.put(playerEid, PLAYER); rainFlag = rainShown = false; rainLevel = -1; knownBlocks.clear(); columns.clear();
                 client.send(pk(0x09).int32(dim).byt(diff).byt(gm).shrt(256).str16(lt).done());
                 // 1.5.2 keeps its world (and weather) on a respawn into the same dimension: stop old rain
                 if (wasRaining) client.send(pk(0x46).byt(2).byt(0).done());
                 return null; }
             case 0x08: { double x = b.readDouble(), eye = b.readDouble(), z = b.readDouble(); float yaw = b.readFloat(), pitch = b.readFloat(); boolean og = b.readBool();
+                // Riding: old clients seat the player on the vehicle themselves. Modern servers move a
+                // rider with a teleport every tick the vehicle moves, which would yank the camera back.
+                // The teleport still has to be answered like the client would (Via waits for each one in
+                // order and holds every later move until then), so answer it here.
+                if (vehicle >= 0) {
+                    lastX = x; lastEye = eye; lastZ = z;
+                    up.send(0x06, new Buf.Out().dbl(x).dbl(eye - 1.62).dbl(eye).dbl(z).flt(yaw).flt(pitch).bool(og).done());
+                    return null;
+                }
                 dbg(String.format("server teleport -> %.2f %.2f %.2f", x, eye - 1.62, z));
+                if (eye - 1.62 < 0 && !warnedLow) {
+                    warnedLow = true;
+                    LegacyBridge.LOG.warning(client.name + " was put at y=" + Math.round(eye - 1.62) + ". Old clients only see y=0 to 255: ViaBackwards drops"
+                            + " everything below 0, so this spot looks empty to them. Superflat worlds made in 1.18+ sit at y=-64 to -61.");
+                }
                 lastX = x; lastEye = eye; lastZ = z;
                 return pk(0x0D).dbl(x).dbl(eye).dbl(eye - 1.62).dbl(z).flt(yaw).flt(pitch).bool(og).done(); }
             case 0x09: { int slot = b.readByte();
                 // 1.4.2-1.4.5 have no such packet: keep the server on the client's slot instead
                 if (fourOld) { up.send(0x09, new Buf.Out().shrt(heldSlot).done()); return null; }
+                heldSlot = slot;
                 return pk(0x10).shrt(slot).done(); }
             case 0x0A: return pk(0x11).int32(b.readInt()).byt(0).int32(b.readInt()).byt(b.readUByte()).int32(b.readInt()).done();
             case 0x0B: { int eid = b.readVarInt(); int anim = b.readUByte();
@@ -157,10 +202,10 @@ final class Translator {
             case 0x0C: { // spawn player
                 int eid = b.readVarInt(); b.readString(); String name = cut(b.readString(), 16);
                 int x = b.readInt(), y = b.readInt(), z = b.readInt(); byte yaw = b.readByte(), pitch = b.readByte(); int held = b.readShort();
-                kinds.put(eid, PLAYER);
+                kinds.put(eid, PLAYER); playerPos.put(eid, new int[]{x, y, z});
                 Buf.Out o = pk(0x14).int32(eid).str16(name).int32(x).int32(y).int32(z).byt(yaw).byt(pitch)
                         .shrt(held <= 0 ? 0 : itm(held, 0) >>> 16);
-                meta(b, o, eid);
+                meta(b, o, eid, true);
                 return o.done();
             }
             case 0x0D: return pk(0x16).int32(b.readInt()).int32(b.readInt()).done();
@@ -174,6 +219,8 @@ final class Translator {
                 if (type == 70) { int r = blk(data & 0xFFFF, data >>> 16 & 15); data = (r >> 4) | (r & 15) << 16; }
                 if (type == 10 && data > 5) data = 0;                           // command block minecart
                 kinds.put(eid, OBJECT + type);
+                y += vehicleLift(type);
+                if (type == 1 || (type == 10 && data == 0)) rideable.add(eid); else rideable.remove(eid);
                 if (four && type == 10) { type = data == 1 || data == 5 ? 11 : data == 2 ? 12 : 10; data = 0; }   // 1.4: one type per minecart
                 if (fourOld && type == 76) return null;                         // firework rocket (1.4.6+)
                 if (fourOld && type == 2) { pendingItems.put(eid, new int[]{x, y, z, vx, vy, vz}); return null; }   // sent as 0x15 with its item
@@ -189,7 +236,7 @@ final class Translator {
                 kinds.put(eid, type);
                 Buf.Out o = pk(0x18).int32(eid).byt(Remap.mob(type, six)).int32(b.readInt()).int32(b.readInt()).int32(b.readInt())
                         .byt(b.readByte()).byt(b.readByte()).byt(b.readByte()).shrt(b.readShort()).shrt(b.readShort()).shrt(b.readShort());
-                meta(b, o, eid);
+                meta(b, o, eid, true);
                 return o.done();
             }
             case 0x10: { int eid = b.readVarInt(); kinds.put(eid, OBJECT + 9);
@@ -199,7 +246,7 @@ final class Translator {
             case 0x12: return pk(0x1C).int32(b.readInt()).shrt(b.readShort()).shrt(b.readShort()).shrt(b.readShort()).done();
             case 0x13: { // destroy entities, at most 127 per 1.5 packet
                 int n = b.readUByte(); List<Integer> ids = new ArrayList<>();
-                for (int i = 0; i < n; i++) { int e = b.readInt(); ids.add(e); kinds.remove(e); pendingItems.remove(e); }
+                for (int i = 0; i < n; i++) { int e = b.readInt(); ids.add(e); kinds.remove(e); playerPos.remove(e); rideable.remove(e); pendingItems.remove(e); }
                 for (int i = 0; i < ids.size(); i += 127) {
                     int c = Math.min(127, ids.size() - i);
                     Buf.Out o = pk(0x1D).byt(c);
@@ -209,22 +256,27 @@ final class Translator {
                 return null;
             }
             case 0x14: return pk(0x1E).int32(b.readInt()).done();
-            case 0x15: return pk(0x1F).int32(b.readInt()).byt(b.readByte()).byt(b.readByte()).byt(b.readByte()).done();
+            case 0x15: { int eid = b.readInt(); byte dx = b.readByte(), dy = b.readByte(), dz = b.readByte(); moved(eid, dx, dy, dz);
+                return pk(0x1F).int32(eid).byt(dx).byt(dy).byt(dz).done(); }
             case 0x16: return pk(0x20).int32(b.readInt()).byt(b.readByte()).byt(b.readByte()).done();
-            case 0x17: return pk(0x21).int32(b.readInt()).byt(b.readByte()).byt(b.readByte()).byt(b.readByte()).byt(b.readByte()).byt(b.readByte()).done();
-            case 0x18: return pk(0x22).int32(b.readInt()).int32(b.readInt()).int32(b.readInt()).int32(b.readInt()).byt(b.readByte()).byt(b.readByte()).done();
+            case 0x17: { int eid = b.readInt(); byte dx = b.readByte(), dy = b.readByte(), dz = b.readByte(); moved(eid, dx, dy, dz);
+                return pk(0x21).int32(eid).byt(dx).byt(dy).byt(dz).byt(b.readByte()).byt(b.readByte()).done(); }
+            case 0x18: { int eid = b.readInt(), x = b.readInt(), y = b.readInt(), z = b.readInt(); if (playerPos.containsKey(eid)) playerPos.put(eid, new int[]{x, y, z});
+                Integer vk = kinds.get(eid); if (vk != null && vk <= OBJECT + 200 && vk > OBJECT) y += vehicleLift(vk - OBJECT);
+                return pk(0x22).int32(eid).int32(x).int32(y).int32(z).byt(b.readByte()).byt(b.readByte()).done(); }
             case 0x19: return pk(0x23).int32(b.readInt()).byt(b.readByte()).done();
             case 0x1A: return pk(0x26).int32(b.readInt()).byt(b.readByte()).done();
             case 0x1B: { int e = b.readInt(), v = b.readInt(); boolean leash = b.readBool();
+                if (e == playerEid && !leash) { vehicle = v; dbg(v < 0 ? "dismounted" : "riding " + v); }
                 if (six) return pk(0x27).int32(e).int32(v).bool(leash).done();
                 return leash ? null : pk(0x27).int32(e).int32(v).done(); }
-            case 0x1C: { int eid = b.readInt(); Buf.Out o = pk(0x28).int32(eid); metaItem = null; meta(b, o, eid);
+            case 0x1C: { int eid = b.readInt(); Buf.Out o = pk(0x28).int32(eid); metaItem = null; int n = meta(b, o, eid, false);
                 int[] p = metaItem != null ? pendingItems.remove(eid) : null;
                 if (p != null) {   // 1.4.2-1.4.5: a dropped item spawns with its item in one packet
                     client.send(pk(0x15).int32(eid).bytes(metaItem).int32(p[0]).int32(p[1]).int32(p[2])
                             .byt(motion(p[3])).byt(motion(p[4])).byt(motion(p[5])).done());
                 }
-                return o.done(); }
+                return n == 0 ? null : o.done(); }
             case 0x1D: { int e = b.readInt(); int eff = b.readByte(); int amp = b.readByte(); int dur = b.readShort();
                 return eff < 1 || eff > (six ? 23 : 20) ? null : pk(0x29).int32(e).byt(eff).byt(amp).shrt(dur).done(); }   // 1.5.2 knows 1-20, 1.6 up to 23
             case 0x1E: { int e = b.readInt(); int eff = b.readByte(); return eff < 1 || eff > (six ? 23 : 20) ? null : pk(0x2A).int32(e).byt(eff).done(); }
@@ -257,6 +309,7 @@ final class Translator {
                 if (System.currentTimeMillis() - lastDig < 5000) dbg("block update " + x + "," + y + "," + z + " -> " + blk + ":" + meta);
                 int r = carpet(blk, blk(blk, meta), x, y, z);
                 known(x, y, z, r);
+                placeSound(x, y, z, r >> 4);
                 return pk(0x35).int32(x).byt(y).int32(z).shrt(r >> 4).byt(r & 15).done(); }
             case 0x24: { int x = b.readInt(); int y = b.readShort(); int z = b.readInt(); int b1 = b.readUByte(), b2 = b.readUByte(); int blk = b.readVarInt();
                 return pk(0x36).int32(x).shrt(y).int32(z).byt(b1).byt(b2).shrt(blk(blk, 0) >> 4).done(); }
@@ -273,8 +326,11 @@ final class Translator {
                 if (four && eff == 2005) return null;                           // bone meal particles (1.5)
                 if (four && eff == 1005 && data > 0) data = itm(data, 0) >>> 16; // records
                 return pk(0x3D).int32(eff).int32(x).byt(y).int32(z).int32(data).bool(global).done(); }
-            case 0x29: { String name = Sounds.toLegacy(b.readString(), six); if (name == null || (fourOld && name.startsWith("fireworks."))) return null;
-                return pk(0x3E).str16(name).int32(b.readInt()).int32(b.readInt()).int32(b.readInt()).flt(b.readFloat()).byt(b.readUByte()).done(); }
+            case 0x29: { String sraw = b.readString(); int sx = b.readInt(), sy = b.readInt(), sz = b.readInt(); float vol = b.readFloat(); int pitch = b.readUByte();
+                if (LegacyBridge.DEBUG) dbg("sound " + sraw + " at " + sx / 8.0 + " " + sy / 8.0 + " " + sz / 8.0 + " vol " + vol + " pitch " + pitch + " (me " + Math.round(lastX) + " " + Math.round(lastEye) + " " + Math.round(lastZ) + ")");
+                String name = Sounds.toLegacy(sraw, six); if (name == null || (fourOld && name.startsWith("fireworks."))) return null;
+                if ((name.equals("random.bowhit") || name.equals("random.successful_hit")) && atPlayerFeet(sx, sy, sz)) return null;
+                return pk(0x3E).str16(name).int32(sx).int32(sy).int32(sz).flt(vol).byt(pitch).done(); }
             case 0x2A: { String name = particle(b.readString()); if (name == null) return null;
                 Buf.Out o = pk(0x3F).str16(name);
                 for (int i = 0; i < 7; i++) o.flt(b.readFloat());
@@ -289,29 +345,49 @@ final class Translator {
             case 0x2C: return pk(0x47).int32(b.readVarInt()).byt(b.readByte()).int32(b.readInt()).int32(b.readInt()).int32(b.readInt()).done();
             case 0x2D: { int wid = b.readUByte(), type = b.readUByte(); String title = cut(Chat.toLegacy(b.readString()), 32); int slots = b.readUByte(); boolean use = b.readBool();
                 if (type == 11 && six) return pk(0x64).byt(wid).byt(type).str16(title).byt(slots).bool(use).int32(b.readInt()).done();
-                if (type == 11) { b.readInt(); up.send(0x0D, new Buf.Out().byt(wid).done()); return null; }   // horse inventory: tell the server it's closed
-                if (four) {   // 1.4: no title flag, window types 0-8 only
-                    if (type == 10) { type = 3; if (!use) title = "container.dispenser"; }   // dropper -> dispenser, same slots
-                    if (type > 8) { up.send(0x0D, new Buf.Out().byt(wid).done()); return null; }   // hopper and newer
-                    return pk(0x64).byt(wid).byt(type).str16(title).byt(slots).done();
+                if (type == 11) b.readInt();
+                // Wait for the items: only then is it clear whether the client can show this window as it is.
+                pendingOpen.put(wid, new Opening(type, title, slots, use));
+                chestified.remove(wid);
+                return null; }
+            case 0x2E: { int wid = b.readUByte(); pendingOpen.remove(wid); chestified.remove(wid); openWindows.remove(wid); return pk(0x65).byt(wid).done(); }
+            case 0x2F: { int wid = b.readByte(), sl = b.readShort(); Buf.Out it = new Buf.Out(); slot(b, it); byte[] item = it.done();
+                if (wid == 0 && sl >= 0 && sl < 45) inv[sl] = item;
+                if (pendingOpen.containsKey(wid)) return null;   // the window's items follow
+                Chestified cw = chestified.get(wid);
+                if (cw != null && sl >= 0) {
+                    int c = cw.toChest(sl);
+                    if (c < 0 || c >= cw.items.length) return null;
+                    cw.items[c] = item;
+                    return pk(0x67).byt(wid).shrt(c).bytes(item).done();
                 }
-                return pk(0x64).byt(wid).byt(type).str16(title).byt(slots).bool(use).done(); }
-            case 0x2E: return pk(0x65).byt(b.readUByte()).done();
-            case 0x2F: { Buf.Out o = pk(0x67).byt(b.readByte()).shrt(b.readShort()); slot(b, o); return o.done(); }
-            case 0x30: { int wid = b.readUByte(); int n = b.readShort(); Buf.Out o = pk(0x68).byt(wid).shrt(n);
-                for (int i = 0; i < n; i++) slot(b, o);
+                return pk(0x67).byt(wid).shrt(sl).bytes(item).done(); }
+            case 0x30: { int wid = b.readUByte(); int n = b.readShort();
+                byte[][] items = new byte[n][];
+                for (int i = 0; i < n; i++) { Buf.Out it = new Buf.Out(); slot(b, it); items[i] = it.done(); if (wid == 0 && i < 45) inv[i] = items[i]; }
+                if (wid != 0) {
+                    Opening op = pendingOpen.remove(wid);
+                    if (op != null) openWindow(wid, op, n - 36);
+                    else if (!chestified.containsKey(wid) && !openWindows.contains(wid)) openWindow(wid, null, n - 36);   // a window Via couldn't name
+                    Chestified cw = chestified.get(wid);
+                    if (cw != null) return cw.fill(wid, items);
+                    if (!openWindows.contains(wid)) return null;
+                }
+                Buf.Out o = pk(0x68).byt(wid).shrt(n);
+                for (byte[] item : items) o.bytes(item);
                 return o.done(); }
-            case 0x31: return pk(0x69).byt(b.readUByte()).shrt(b.readShort()).shrt(b.readShort()).done();
+            case 0x31: if (chestified.containsKey(b.data[b.pos] & 0xFF)) return null;   // furnace bars etc. of a window shown as a chest
+                return pk(0x69).byt(b.readUByte()).shrt(b.readShort()).shrt(b.readShort()).done();
             case 0x32: return pk(0x6A).byt(b.readUByte()).shrt(b.readShort()).bool(b.readBool()).done();
             case 0x33: { Buf.Out o = pk(0x82).int32(b.readInt()).shrt(b.readShort()).int32(b.readInt());
                 for (int i = 0; i < 4; i++) o.str16(cut(b.readString(), 15));
                 return o.done(); }
-            case 0x34: { int map = b.readVarInt(); int len = b.readShort();
-                if (proto < 49) {   // 1.4.2: one-byte length, no scale packets
-                    byte[] d = b.readBytes(len);
+            case 0x34: { int map = b.readVarInt(); int len = b.readShort(); knownMaps.add(map);
+                byte[] d = b.readBytes(len);
+                if (len > 3 && d[0] == 0) Remap.mapColors(d, 3);   // pixels: old clients know 14 colors and crash on the rest
+                if (proto < 49)   // 1.4.2: one-byte length, no scale packets
                     return len > 255 || (len > 0 && d[0] == 2) ? null : pk(0x83).shrt(358).shrt(map).byt(len).bytes(d).done();
-                }
-                return pk(0x83).shrt(358).shrt(map).shrt(len).bytes(b.readBytes(len)).done(); }
+                return pk(0x83).shrt(358).shrt(map).shrt(len).bytes(d).done(); }
             case 0x35: { int x = b.readInt(); int y = b.readShort(); int z = b.readInt(); int action = b.readUByte(); int len = b.readShort();
                 if (action == 5 || action > 4) return null;
                 byte[] tag = len > 0 ? b.readBytes(len) : null;
@@ -367,7 +443,6 @@ final class Translator {
         }
     }
 
-    /** What the 1.5.2 client was last told is at a spot (chunk data + later updates), id << 4 | meta, or -1. */
     /** A closed bottom trapdoor: 3/16 high and solid on 1.4/1.5, unlike the pressure plate a carpet usually becomes. */
     private static final int HANGING_CARPET = 96 << 4;
 
@@ -395,6 +470,7 @@ final class Translator {
         };
     }
 
+    /** What the 1.5.2 client was last told is at a spot (chunk data + later updates), id << 4 | meta, or -1. */
     private int blockAt(int x, int y, int z) {
         byte[][] col = columns.get(colKey(x >> 4, z >> 4));
         if (col == null || y < 0 || y > 255) return -1;
@@ -535,6 +611,7 @@ final class Translator {
         if (id < 0) { o.shrt(-1); return; }
         int count = b.readByte(); int damage = b.readShort(); int nbt = b.readShort();
         int r = itm(id, damage & 0xFFFF);
+        if (r >>> 16 == 358) ensureMap(r & 0xFFFF);
         o.shrt(r >>> 16).byt(count).shrt((short) (r & 0xFFFF));
         if (nbt <= 0) { o.shrt(-1); return; }
         byte[] tag = Nbt.fixItem(b.readBytes(nbt));                     // player heads: owner compound -> name
@@ -544,8 +621,10 @@ final class Translator {
     /**
      * 1.7 (same as 1.6) entity metadata to 1.5.2: living entities had their name tag, potion and
      * arrow entries moved and health added in 1.6; a few health/damage floats were ints before.
+     * Returns how many entries it wrote. Old clients read an empty list as null, and their mob and
+     * player spawn packets then crash the game on it, so {@code spawn} always writes at least one.
      */
-    private void meta(Buf b, Buf.Out o, int eid) throws IOException {
+    private int meta(Buf b, Buf.Out o, int eid, boolean spawn) throws IOException {
         Integer kind = kinds.get(eid);
         boolean living = kind != null && (kind == PLAYER || kind > 0);
         int mob = kind != null && kind > 0 ? kind : 0;
@@ -585,6 +664,7 @@ final class Translator {
             entries.add(new Object[]{type, index, v});
         }
         if (health != null && (mob == 63 || mob == 64)) entries.add(new Object[]{2, 16, Math.round(health)}); // dragon / wither bar
+        if (entries.isEmpty() && spawn) entries.add(new Object[]{0, 0, (byte) 0});                     // entity flags: none set
         for (Object[] e : entries) {
             int type = (Integer) e[0], index = (Integer) e[1];
             o.byt((type << 5 | (index & 31)) & 0xFF);
@@ -603,6 +683,7 @@ final class Translator {
             }
         }
         o.byt(0x7F);
+        return entries.size();
     }
 
     // ---- chunks ----
@@ -730,39 +811,81 @@ final class Translator {
                 case 0x00 -> up.send(0x00, new Buf.Out().int32(in.readInt()).done());
                 case 0x03 -> up.send(0x01, new Buf.Out().str(Chat.clientChat(Buf.readStr16(in, 256))).done());
                 case 0x07 -> { in.readInt(); int target = in.readInt(); int btn = in.readByte();
+                    dbg("use entity " + target + (btn == 0 ? " (right click)" : " (attack)"));
+                    // Boats, minecarts and horses can't be driven by old clients on 1.9+ servers (the rider's
+                    // game moves them there), so don't let them get on. Horse-like mobs all reach 1.6 as 100.
+                    Integer tk = kinds.get(target);
+                    if (btn == 0 && (rideable.contains(target) || (tk != null && tk == 100))) {
+                        long now = System.currentTimeMillis();
+                        if (now - vehicleNote > 3000 && !client.bridge.msgNoVehicles.isEmpty()) client.send(pk(0x03).str16(six ? Chat.jsonText(client.bridge.msgNoVehicles) : client.bridge.msgNoVehicles).done());
+                        vehicleNote = now;
+                        break;
+                    }
+                    // Right click: since 26.1 servers only take an interaction with a click point (the old
+                    // "interact at"), and ViaBackwards drops one without. Via carries the 1.7 mouse byte
+                    // straight into the 1.8 action, so send action 2 with a point (centre of the entity),
+                    // then the plain one for older servers, like modern clients do.
+                    if (btn == 0) up.send(0x02, new Buf.Out().int32(target).byt(2).flt(0f).flt(0.5f).flt(0f).done());
                     up.send(0x02, new Buf.Out().int32(target).byt(btn).done()); }
                 case 0x0A -> up.send(0x03, new Buf.Out().bool(in.readBoolean()).done());
                 case 0x0B -> { double x = in.readDouble(), y = in.readDouble(), st = in.readDouble(), z = in.readDouble(); boolean og = in.readBoolean();
+                    myX = x; myY = y; myZ = z;
                     if (++moves % 100 == 1) dbg(String.format("client pos %.2f %.2f (stance %.2f) %.2f ground=%s", x, y, st, z, og));
                     up.send(0x04, new Buf.Out().dbl(x).dbl(y).dbl(st).dbl(z).bool(og).done()); }
                 case 0x0C -> up.send(0x05, new Buf.Out().flt(in.readFloat()).flt(in.readFloat()).bool(in.readBoolean()).done());
                 case 0x0D -> { double x = in.readDouble(), y = in.readDouble(), st = in.readDouble(), z = in.readDouble();
+                    if (y == -999 && st == -999) {   // riding: x and z are the player's motion; 1.5 sends no steer packet
+                        float yaw = in.readFloat(), pitch = in.readFloat(); boolean og = in.readBoolean();
+                        up.send(0x06, new Buf.Out().dbl(x).dbl(y).dbl(st).dbl(z).flt(yaw).flt(pitch).bool(og).done());
+                        if (!six && vehicle >= 0) steer(x, z, yaw);
+                        break;
+                    }
+                    myX = x; myY = y; myZ = z;
                     if (++moves % 100 == 1) dbg(String.format("client pos+look %.2f %.2f (stance %.2f) %.2f", x, y, st, z));
                     up.send(0x06, new Buf.Out().dbl(x).dbl(y).dbl(st).dbl(z).flt(in.readFloat()).flt(in.readFloat()).bool(in.readBoolean()).done()); }
                 case 0x0E -> { int st = in.readUnsignedByte(), x = in.readInt(), y = in.readUnsignedByte(), z = in.readInt(), face = in.readUnsignedByte();
                     if (st == 5) dbg("release use item (bow) " + x + "," + y + "," + z + " face " + face);
                     if (st == 0 || st == 2) { digX = x; digY = y; digZ = z; lastDig = System.currentTimeMillis(); dbg("dig " + (st == 0 ? "start" : "finish") + " at " + x + "," + y + "," + z); }
                     if (st == 2) checkBreak(x, y, z);
-                    up.send(0x07, new Buf.Out().byt(st).int32(x).byt(y).int32(z).byt(face).done()); }
+                    up.send(0x07, new Buf.Out().byt(st).int32(x).byt(y).int32(z).byt(face).done());
+                    if (st == 3 || st == 4) dropped(st == 3); }
                 case 0x0F -> { int px = in.readInt(), py = in.readUnsignedByte(), pz = in.readInt(), dir = in.readUnsignedByte();
                     if (dir == 255) dbg("use item in air at " + px + "," + py + "," + pz);
                     Buf.Out o = new Buf.Out().int32(px).byt(py).int32(pz).byt(dir);
-                    clientSlot(in, o);
+                    int held = clientSlot(in, o);
+                    if (dir <= 5 && held > 0 && held < 256) {
+                        int tx = px + (dir == 4 ? -1 : dir == 5 ? 1 : 0), ty = py + (dir == 0 ? -1 : dir == 1 ? 1 : 0), tz = pz + (dir == 2 ? -1 : dir == 3 ? 1 : 0);
+                        placing.addLast(new long[]{tx, ty, tz, px, py, pz, held, System.currentTimeMillis()});
+                        while (placing.size() > 16) placing.pollFirst();
+                    }
                     if (cp <= 29) { int c = dir == 255 ? 0 : 8; o.byt(c).byt(c).byt(c); }   // 1.2.5 and older: no cursor, use the block centre
                     else o.byt(in.readUnsignedByte()).byt(in.readUnsignedByte()).byt(in.readUnsignedByte());
                     up.send(0x08, o.done()); }
                 case 0x10 -> { int slot = in.readShort(); heldSlot = slot; up.send(0x09, new Buf.Out().shrt(slot).done()); }
                 case 0x12 -> up.send(0x0A, new Buf.Out().int32(in.readInt()).byt(in.readByte()).done());
                 case 0x13 -> { int eid = in.readInt(); int action = in.readByte(); int jump = six ? in.readInt() : 0;
+                    if (action == 1) sneaking = true; else if (action == 2) sneaking = false;
+                    // 1.5 and older get off a vehicle by sneaking; newer servers want the steer packet's dismount flag
+                    if (action == 1 && !six && vehicle >= 0) up.send(0x0C, new Buf.Out().flt(0f).flt(0f).bool(false).bool(true).done());
                     if (action >= 1 && action <= (six ? 7 : 5)) up.send(0x0B, new Buf.Out().int32(eid).byt(action).int32(jump).done()); }
                 case 0x1B -> { if (cp == 22) { Buf.readFully(in, 18); break; }        // 1.0's unused position packet
                     if (!six) throw new IOException("0x1b from a 1.5 client");
                     up.send(0x0C, new Buf.Out().flt(in.readFloat()).flt(in.readFloat()).bool(in.readBoolean()).bool(in.readBoolean()).done()); }
-                case 0x65 -> up.send(0x0D, new Buf.Out().byt(in.readByte()).done());
-                case 0x66 -> { Buf.Out o = new Buf.Out().byt(in.readByte()).shrt(in.readShort()).byt(in.readByte()).shrt(in.readShort()).byt(in.readByte());
-                    clientSlot(in, o); up.send(0x0E, o.done()); }
+                case 0x65 -> { int wid = in.readByte(); chestified.remove(wid & 255); openWindows.remove(wid & 255); up.send(0x0D, new Buf.Out().byt(wid).done()); }
+                case 0x66 -> { int wid = in.readByte(), sl = in.readShort(), btn = in.readByte(), act = in.readShort(), mode = in.readByte();
+                    Buf.Out it = new Buf.Out(); clientSlot(in, it);
+                    Chestified cw = chestified.get(wid & 255);
+                    if (cw != null && sl >= 0) {
+                        int server = cw.toServer(sl);
+                        if (server < 0) { cw.refresh(wid); break; }   // a filler or the info item: put everything back
+                        sl = server;
+                    }
+                    up.send(0x0E, new Buf.Out().byt(wid).shrt(sl).byt(btn).shrt(act).byt(mode).bytes(it.done()).done()); }
                 case 0x6A -> up.send(0x0F, new Buf.Out().byt(in.readByte()).shrt(in.readShort()).bool(in.readBoolean()).done());
-                case 0x6B -> { Buf.Out o = new Buf.Out().shrt(in.readShort()); clientSlot(in, o); up.send(0x10, o.done()); }
+                case 0x6B -> {   // creative slot: old servers sent the slot back, and old clients wait for that (Destroy Item)
+                    int slot = in.readShort(); Buf.Out it = new Buf.Out(); clientSlot(in, it); byte[] item = it.done();
+                    up.send(0x10, new Buf.Out().shrt(slot).bytes(item).done());
+                    if (slot >= 0 && slot < 45) { inv[slot] = item; client.send(pk(0x67).byt(0).shrt(slot).bytes(item).done()); } }
                 case 0x6C -> up.send(0x11, new Buf.Out().byt(in.readByte()).byt(in.readByte()).done());
                 case 0x82 -> { Buf.Out o = new Buf.Out().int32(in.readInt()).shrt(in.readShort()).int32(in.readInt());
                     for (int i = 0; i < 4; i++) o.str(Buf.readStr16(in, 64));
@@ -807,16 +930,210 @@ final class Translator {
         }
     }
 
-    /** A slot from the client; same layout in 1.7.2 (1.2.5 and older: NBT only after damageable items). */
-    private void clientSlot(DataInputStream in, Buf.Out o) throws IOException {
+    /** Copies a slot from the client (same layout in 1.7.2; 1.2.5 and older: NBT only after damageable items); returns its item id, -1 = empty. */
+    private int clientSlot(DataInputStream in, Buf.Out o) throws IOException {
         int id = in.readShort();
         o.shrt(id);
-        if (id < 0) return;
+        if (id < 0) return id;
         o.byt(in.readByte()).shrt(in.readShort());
-        if (cp <= 29 && !Remap.oldNbt(id)) { o.shrt(-1); return; }
+        if (cp <= 29 && !Remap.oldNbt(id)) { o.shrt(-1); return id; }
         int nbt = in.readShort();
         o.shrt(nbt);
         if (nbt > 0) o.bytes(Buf.readFully(in, nbt));
+        return id;
+    }
+
+    /**
+     * Q / Ctrl+Q: old clients leave the held stack alone and wait for the server to send it back,
+     * modern servers expect the client to have taken the item off already. Send the new stack.
+     */
+    private void dropped(boolean stack) throws IOException {
+        int s = 36 + Math.max(0, Math.min(8, heldSlot));
+        byte[] it = inv[s];
+        if (it == null || it.length < 3 || (short) ((it[0] & 255) << 8 | it[1] & 255) < 0) return;
+        int count = it[2];
+        byte[] now;
+        if (stack || count <= 1) now = new byte[]{-1, -1};
+        else { now = it.clone(); now[2] = (byte) (count - 1); }
+        inv[s] = now;
+        client.send(pk(0x67).byt(0).shrt(s).bytes(now).done());
+    }
+
+    /** Before a map item reaches the client, give it an (empty) map so holding it can't crash the game. */
+    private void ensureMap(int map) throws IOException {
+        if (!knownMaps.add(map)) return;
+        Buf.Out o = pk(0x83).shrt(358).shrt(map);
+        if (proto < 49) o.byt(1); else o.shrt(1);
+        client.send(o.byt(1).done());   // an icon update with no icons: creates the map on the client
+    }
+
+    /**
+     * Old clients put a boat's or minecart's position in its middle, modern servers at its bottom:
+     * lift them by half their height (boat 0.6, minecart 0.7) in 1/32 blocks, or they sink.
+     */
+    private static int vehicleLift(int type) {
+        return type == 1 ? 10 : type == 10 ? 11 : 0;
+    }
+
+    /** Turns a 1.5 rider's motion into the steer packet newer servers drive boats and minecarts with. */
+    private void steer(double mx, double mz, float yaw) throws IOException {
+        double r = Math.toRadians(yaw);
+        double fwd = -Math.sin(r) * mx + Math.cos(r) * mz, side = Math.cos(r) * mx + Math.sin(r) * mz;
+        float f = Math.abs(fwd) < 0.003 ? 0f : fwd > 0 ? 0.98f : -0.98f;
+        float sd = Math.abs(side) < 0.003 ? 0f : side > 0 ? 0.98f : -0.98f;
+        up.send(0x0C, new Buf.Out().flt(sd).flt(f).bool(false).bool(sneaking).done());
+    }
+
+    /** A window the server opened; shown when its items arrive. */
+    private record Opening(int type, String title, int slots, boolean use) {}
+
+    /**
+     * A window old clients can't show (a newer block, or one with more slots than their version
+     * has), shown as a chest: the block's slots first, then empty slots with an info item in the
+     * last one, then the player's inventory.
+     */
+    private final class Chestified {
+        final int container, rows;
+        final byte[] info;
+        final byte[][] items;
+
+        Chestified(int container, byte[] info) {
+            this.container = container;
+            this.rows = container / 9 + 1;
+            this.info = info;
+            this.items = new byte[rows * 9 + 36][];
+        }
+
+        int toChest(int server) { return server < container ? server : server - container + rows * 9; }
+
+        int toServer(int chest) {
+            if (chest < container) return chest;
+            if (chest < rows * 9) return -1;
+            return chest - rows * 9 + container;
+        }
+
+        byte[] fill(int wid, byte[][] server) {
+            java.util.Arrays.fill(items, new byte[]{-1, -1});
+            for (int i = 0; i < server.length; i++) { int c = toChest(i); if (c >= 0 && c < items.length) items[c] = server[i]; }
+            items[rows * 9 - 1] = info;
+            Buf.Out o = pk(0x68).byt(wid).shrt(items.length);
+            for (byte[] item : items) o.bytes(item);
+            return o.done();
+        }
+
+        void refresh(int wid) throws IOException {
+            Buf.Out o = pk(0x68).byt(wid).shrt(items.length);
+            for (byte[] item : items) o.bytes(item == null ? new byte[]{-1, -1} : item);
+            client.send(o.done());
+            client.send(pk(0x67).byt(-1).shrt(-1).shrt(-1).done());   // empty the cursor
+        }
+    }
+
+    private final Map<Integer, Opening> pendingOpen = new ConcurrentHashMap<>();
+    private final Map<Integer, Chestified> chestified = new ConcurrentHashMap<>();
+    private final java.util.Set<Integer> openWindows = ConcurrentHashMap.newKeySet();
+
+    /** Container slots each old window type has; -1 when this client has no such window. */
+    private int slotsOf(int type) {
+        return switch (type) {
+            case 1 -> 10; case 2 -> 3; case 3 -> 9; case 4 -> 1; case 5 -> 4;
+            case 6 -> cp < 39 ? -3 : 3;                                       // villager trading: 1.3, and no use as a chest
+            case 7 -> cp < 47 ? -1 : 1; case 8 -> cp < 47 ? -1 : 3;           // beacon, anvil: 1.4
+            case 9 -> four ? -1 : 5; case 10 -> four ? 9 : 9; case 11 -> six ? -2 : -1;
+            default -> -1;
+        };
+    }
+
+    /** Opens window {@code wid} on the client as the server meant it, or as a chest when it can't show that. */
+    private void openWindow(int wid, Opening op, int container) throws IOException {
+        if (container < 0) container = 0;
+        if (op != null) {
+            int want = op.type() == 0 ? (container % 9 == 0 && container >= 9 && container <= 54 ? container : -1) : slotsOf(op.type());
+            if (want == -3) { up.send(0x0D, new Buf.Out().byt(wid).done()); return; }
+            if (want == container || want == -2) {
+                int type = op.type(); String title = op.title();
+                if (four && type == 10) { type = 3; if (!op.use()) title = "container.dispenser"; }   // dropper -> dispenser, same slots
+                Buf.Out o = pk(0x64).byt(wid).byt(type).str16(title).byt(container);
+                if (!four) o.bool(op.use());
+                client.send(o.done());
+                openWindows.add(wid);
+                return;
+            }
+            if (container % 9 == 0 && container >= 9 && container <= 54 && op.type() != 10 && op.type() != 11) {   // e.g. a shulker box: a plain chest
+                Buf.Out o = pk(0x64).byt(wid).byt(0).str16(op.title()).byt(container);
+                if (!four) o.bool(true);
+                client.send(o.done());
+                openWindows.add(wid);
+                return;
+            }
+        }
+        if (container == 0 || container > 53) { up.send(0x0D, new Buf.Out().byt(wid).done()); return; }   // nothing to show
+        String title = op != null ? op.title() : container == 2 ? "Stonecutter" : container == 4 ? "Smithing Table / Loom" : "Workstation";
+        Chestified cw = new Chestified(container, infoItem(op, container));
+        chestified.put(wid, cw);
+        Buf.Out o = pk(0x64).byt(wid).byt(0).str16(cut(title, 32)).byt(cw.rows * 9);
+        if (!four) o.bool(true);
+        client.send(o.done());
+    }
+
+    /** A paper that tells what the chest's slots are, in the client's slot format. */
+    private byte[] infoItem(Opening op, int container) {
+        List<String> lore = new ArrayList<>();
+        lore.add("\u00a77Your Minecraft version has no");
+        lore.add("\u00a77screen for this, so it shows");
+        lore.add("\u00a77as a chest. Slots, in order:");
+        String t = op == null ? "" : Chat.strip(op.title()).toLowerCase(java.util.Locale.ROOT);
+        if (op != null && op.type() == 11) { lore.add("\u00a7f1: saddle, 2: armor"); lore.add("\u00a7frest: the horse's chest"); }
+        else if (t.contains("crafter") || (op != null && op.type() == 10 && container == 10)) { lore.add("\u00a7f1-9: crafting grid"); lore.add("\u00a7f10: result"); }
+        else if (op != null && op.type() == 9) lore.add("\u00a7f1-5: hopper");
+        else if (op == null && container == 4) { lore.add("\u00a7fSmithing: 1 template, 2 item,"); lore.add("\u00a7f3 material, 4 result"); lore.add("\u00a7fLoom: 1 banner, 2 dye,"); lore.add("\u00a7f3 pattern, 4 result"); lore.add("\u00a7c(the pattern can't be picked)"); }
+        else if (op == null && container == 2) { lore.add("\u00a7f1: input, 2: result"); lore.add("\u00a7c(the recipe can't be picked)"); }
+        else lore.add("\u00a7f1-" + container + ": the block's slots");
+        lore.add("\u00a77This paper and the empty");
+        lore.add("\u00a77slots next to it do nothing.");
+        byte[] nbt = Nbt.named("\u00a7eWhat goes where", lore);
+        return new Buf.Out().shrt(339).byt(1).shrt(0).shrt(nbt.length).bytes(nbt).done();
+    }
+
+    private void moved(int eid, byte dx, byte dy, byte dz) {
+        int[] p = playerPos.get(eid);
+        if (p != null) playerPos.put(eid, new int[]{p[0] + dx, p[1] + dy, p[2] + dz});
+    }
+
+    /**
+     * Modern servers play an attack sound where the attacker stands, which Via turns into the old
+     * arrow-hit tick or ding. Old versions had no attack sound, so drop those right at a player's feet.
+     */
+    private boolean atPlayerFeet(int sx, int sy, int sz) {
+        double x = sx / 8.0, y = sy / 8.0, z = sz / 8.0;
+        if (!Double.isNaN(myX) && near(x, y, z, myX, myY, myZ)) return true;
+        for (int[] p : playerPos.values()) if (near(x, y, z, p[0] / 32.0, p[1] / 32.0, p[2] / 32.0)) return true;
+        return false;
+    }
+
+    private static boolean near(double x, double y, double z, double px, double py, double pz) {
+        return Math.abs(x - px) < 0.3 && Math.abs(z - pz) < 0.3 && Math.abs(y - py) < 0.3;
+    }
+
+    /**
+     * Old clients don't play the sound of a block they place: their server sent it to everyone,
+     * placer included. Modern servers leave the placer out, so play it when the server confirms
+     * a block at the spot the client just placed on.
+     */
+    private void placeSound(int x, int y, int z, int oldId) throws IOException {
+        if (oldId == 0 || placing.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        long[] hit = null;
+        for (java.util.Iterator<long[]> it = placing.iterator(); it.hasNext(); ) {
+            long[] p = it.next();
+            if (now - p[7] > 1500) { it.remove(); continue; }
+            // the new block's spot, or the clicked block itself when the new one replaced it (tall grass, snow)
+            if ((x == p[0] && y == p[1] && z == p[2]) || (x == p[3] && y == p[4] && z == p[5] && oldId == p[6])) { hit = p; it.remove(); break; }
+        }
+        if (hit == null) return;
+        Sounds.Place s = Sounds.place(oldId);
+        client.send(pk(0x3E).str16(s.name()).int32((int) ((x + 0.5) * 8)).int32((int) ((y + 0.5) * 8)).int32((int) ((z + 0.5) * 8))
+                .flt(s.volume()).byt(Math.min(255, Math.round(s.pitch() * 63))).done());
     }
 
     private void clientPlugin(String channel, DataInputStream in) throws IOException {

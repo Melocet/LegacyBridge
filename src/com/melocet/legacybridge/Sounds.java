@@ -41,6 +41,26 @@ final class Sounds {
             Map.entry("mob.villager.hit", "mob.villager.defaulthurt"),
             Map.entry("mob.villager.death", "mob.villager.defaultdeath"));
 
+    /** A block's place sound on a 1.4-1.6 client: its break sound, volume (v + 1) / 2, pitch p * 0.8. */
+    record Place(String name, float volume, float pitch) {}
+
+    /** The place sound of an old block id, as the old Block table gives it. */
+    static Place place(int id) {
+        return switch (id) {
+            case 5, 17, 25, 47, 53, 54, 58, 63, 64, 65, 68, 72, 84, 85, 86, 91, 96, 99, 100, 107, 125, 126, 134, 135, 136, 143, 146, 151, 158 ->
+                    new Place("dig.wood", 1f, 0.8f);
+            case 3, 13, 60, 82 -> new Place("dig.gravel", 1f, 0.8f);
+            case 2, 6, 18, 19, 31, 32, 37, 38, 39, 40, 46, 59, 83, 104, 105, 106, 110, 111, 141, 142, 170 -> new Place("dig.grass", 1f, 0.8f);
+            case 35, 81, 92, 171 -> new Place("dig.cloth", 1f, 0.8f);
+            case 12, 88 -> new Place("dig.sand", 1f, 0.8f);
+            case 78, 80 -> new Place("dig.snow", 1f, 0.8f);
+            case 20, 79, 89, 90, 102, 123, 124, 138 -> new Place("random.glass", 1f, 0.8f);
+            case 41, 42, 57, 71, 101, 133, 152, 154 -> new Place("dig.stone", 1f, 1.2f);   // metal: stone at pitch 1.5
+            case 145 -> new Place("random.anvil_land", 0.65f, 0.8f);
+            default -> new Place("dig.stone", 1f, 0.8f);
+        };
+    }
+
     private static final java.util.Set<String> LOGGED = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     /** The 1.5.2 name, or null when 1.5.2 has no such sound. Each new name is logged once, to see what servers send. */

@@ -167,6 +167,20 @@ final class Nbt {
         }
     }
 
+    /** Gzipped NBT for an item with a display name and lore lines, as 1.4-1.6 read it. */
+    static byte[] named(String name, List<String> lore) {
+        Map<String, Tag> display = new LinkedHashMap<>();
+        display.put("Name", new Tag(8, name));
+        display.put("Lore", new Tag(9, new Object[]{8, new java.util.ArrayList<Object>(lore)}));
+        Map<String, Tag> root = new LinkedHashMap<>();
+        root.put("display", new Tag(10, display));
+        try {
+            return write("", new Tag(10, root));
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private static byte[] write(String name, Tag root) throws IOException {
         ByteArrayOutputStream bo = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(new GZIPOutputStream(bo))) {

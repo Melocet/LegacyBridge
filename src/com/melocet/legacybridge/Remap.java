@@ -257,4 +257,38 @@ final class Remap {
         return (id >= 256 && id <= 259) || id == 261 || (id >= 267 && id <= 279) || (id >= 283 && id <= 286)
                 || (id >= 290 && id <= 294) || (id >= 298 && id <= 317) || id == 346 || id == 359;
     }
+
+    /** Map base colors 1.4-1.6 know: 0 none, 1 grass, 2 sand, 3 cloth, 4 fire, 5 ice, 6 iron, 7 plant, 8 snow, 9 clay, 10 dirt, 11 stone, 12 water, 13 wood. */
+    private static final int[] OLD_MAP = {0, 0x7FB238, 0xF7E9A3, 0xA7A7A7, 0xFF0000, 0xA0A0FF, 0xA7A7A7, 0x007C00, 0xFFFFFF, 0xA4A8B8, 0xB76A2F, 0x707070, 0x4040FF, 0x685332};
+
+    /** Newer map base colors (1.7 and later), by id, to find the nearest old one. */
+    private static final int[] NEW_MAP = {0, 0x7FB238, 0xF7E9A3, 0xC7C7C7, 0xFF0000, 0xA0A0FF, 0xA7A7A7, 0x007C00, 0xFFFFFF, 0xA4A8B8,
+            0x976D4D, 0x707070, 0x4040FF, 0x8F7748, 0xFFFCF5, 0xD87F33, 0xB24CD8, 0x6699D8, 0xE5E533, 0x7FCC19,
+            0xF27FA5, 0x4C4C4C, 0x999999, 0x4C7F99, 0x7F3FB2, 0x334CB2, 0x664C33, 0x667F33, 0x993333, 0x191919,
+            0xFAEE4D, 0x5CDBD5, 0x4A80FF, 0x00D93A, 0x815631, 0x700200, 0xD1B1A1, 0x9F5224, 0x95576C, 0x706C8A,
+            0xBA8524, 0x677535, 0xA04D4E, 0x392923, 0x876B62, 0x575C5C, 0x7A4958, 0x4C3E5C, 0x4C3223, 0x4C522A,
+            0x8E3C2E, 0x251610, 0xBD3031, 0x943F61, 0x5C191D, 0x167E86, 0x3A8E8C, 0x562C3E, 0x14B485, 0x646464,
+            0xD8AF93, 0x7FA796};
+
+    /** Map pixel byte (base * 4 + shade) to one a 1.4-1.6 client can draw. */
+    private static final byte[] MAP_PIXEL = new byte[256];
+    static {
+        for (int v = 0; v < 256; v++) {
+            int base = v >> 2, shade = v & 3;
+            if (base < OLD_MAP.length) { MAP_PIXEL[v] = (byte) v; continue; }
+            int rgb = base < NEW_MAP.length ? NEW_MAP[base] : 0x707070;
+            int best = 11, bd = Integer.MAX_VALUE;
+            for (int i = 1; i < OLD_MAP.length; i++) {
+                int dr = (rgb >> 16 & 255) - (OLD_MAP[i] >> 16 & 255), dg = (rgb >> 8 & 255) - (OLD_MAP[i] >> 8 & 255), db = (rgb & 255) - (OLD_MAP[i] & 255);
+                int dist = 2 * dr * dr + 4 * dg * dg + 3 * db * db;
+                if (dist < bd) { bd = dist; best = i; }
+            }
+            MAP_PIXEL[v] = (byte) (best * 4 + shade);
+        }
+    }
+
+    /** Rewrites map pixels from {@code from} on, in place. */
+    static void mapColors(byte[] d, int from) {
+        for (int i = from; i < d.length; i++) d[i] = MAP_PIXEL[d[i] & 255];
+    }
 }

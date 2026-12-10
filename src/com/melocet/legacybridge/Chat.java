@@ -34,6 +34,37 @@ final class Chat {
             Map.entry("tile.bed.notSafe", "You may not rest now, there are monsters nearby"),
             Map.entry("tile.bed.occupied", "This bed is occupied"));
 
+    /** Death messages and the like: the vanilla English texts shipped in lang.txt, then the keys above on top. */
+    private static final Map<String, String> TEXTS = loadTexts();
+
+    private static Map<String, String> loadTexts() {
+        Map<String, String> m = new java.util.HashMap<>();
+        try (var in = Chat.class.getResourceAsStream("/lang.txt")) {
+            if (in != null) for (String line : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
+                int eq = line.indexOf('=');
+                if (eq > 0 && !line.startsWith("#")) m.put(line.substring(0, eq), line.substring(eq + 1));
+            }
+        } catch (java.io.IOException ignored) {}
+        m.putAll(LANG);
+        return m;
+    }
+
+    private static final Map<String, String> ENTITY = Map.ofEntries(
+            Map.entry("PigZombie", "Zombie Pigman"), Map.entry("LavaSlime", "Magma Cube"), Map.entry("WitherBoss", "Wither"),
+            Map.entry("VillagerGolem", "Iron Golem"), Map.entry("SnowMan", "Snow Golem"), Map.entry("Ozelot", "Ocelot"),
+            Map.entry("EntityHorse", "Horse"), Map.entry("MushroomCow", "Mooshroom"), Map.entry("EnderDragon", "Ender Dragon"),
+            Map.entry("CaveSpider", "Cave Spider"), Map.entry("PrimedTnt", "TNT"), Map.entry("XPOrb", "Experience Orb"),
+            Map.entry("ThrownPotion", "Potion"), Map.entry("SmallFireball", "Small Fireball"), Map.entry("WitherSkull", "Wither Skull"),
+            Map.entry("FallingSand", "Falling Block"), Map.entry("MinecartRideable", "Minecart"), Map.entry("generic", "unknown"));
+
+    /** 1.8 entity name keys (entity.PigZombie.name) that Via sends for mobs in death messages. */
+    private static String entityName(String key) {
+        if (!key.startsWith("entity.") || !key.endsWith(".name") || key.length() < 13) return key;
+        String id = key.substring(7, key.length() - 5);
+        String n = ENTITY.get(id);
+        return n != null ? n : id.replaceAll("([a-z])([A-Z])", "$1 $2");
+    }
+
     /** A 1.7 chat JSON string to one § line. Plain text that isn't JSON passes through. */
     static String toLegacy(String json) {
         if (json == null) return "";
@@ -87,7 +118,7 @@ final class Chat {
         if (m.containsKey("obfuscated")) st.obf = Boolean.TRUE.equals(m.get("obfuscated"));
         if (m.get("text") instanceof String s) text(sb, st, s);
         if (m.get("translate") instanceof String key) {
-            String fmt = LANG.getOrDefault(key, key);
+            String fmt = TEXTS.getOrDefault(key, entityName(key));
             List<Object> with = m.get("with") instanceof List<?> w ? (List<Object>) w : List.of();
             int arg = 0, i = 0;
             StringBuilder lit = new StringBuilder();

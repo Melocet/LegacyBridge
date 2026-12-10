@@ -61,7 +61,7 @@ final class Session implements Runnable {
         }
     }
 
-    private final LegacyBridge bridge;
+    final LegacyBridge bridge;
     private final Socket socket;
     private String ip;
     DataInputStream in;
