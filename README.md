@@ -93,9 +93,7 @@ messages:
   no-account: "Couldn't find your Mojang account."
   invalid-name: "Invalid username"
   server-unreachable: "&cCouldn't reach the server, please try again."
-
-# Paper only: the server moves old players' boats (their game can't since 1.9)
-drive-boats: true
+  no-vehicles: "&7Boats, minecarts and horses don't work with your Minecraft version."
 
 debug: false
 ```
@@ -121,7 +119,8 @@ Then old and new players see the same world and old players run into no problems
 
 - **Old players can't chat on an online-mode Paper server.** Paper's `enforce-secure-profile=true` wants signed chat, and old clients can't sign. Set `enforce-secure-profile=false` in `server.properties`.
 - **Old players see only y=0 to 255.** ViaBackwards drops everything below y=0 for clients older than 1.17, so caves under 0 look empty to old players. Superflat worlds made in 1.18 or newer sit at y=-64 to -61, which means old players see no world there at all. Use maps with their ground above 0. The bridge logs a warning when an old player is put below 0.
-- **Boats behind Velocity don't move for old players.** Since 1.9 a boat is moved by its rider's game, which old clients can't do. On Paper, LegacyBridge moves old players' boats on the server (`drive-boats`); behind Velocity it can't, so old players can get in and out but not row. Minecarts work everywhere.
+- **Old players can't ride boats, minecarts or horses.** Since 1.9 a boat or horse is moved by its rider's own game, which old clients can't do, and riding never worked well through Via for them. So LegacyBridge keeps old players off boats, rideable minecarts and horses and tells them why (`messages.no-vehicles`). Chest, furnace and hopper minecarts still open.
+- **Chests side by side.** On 1.4 to 1.6 two chests next to each other are always one double chest. On Paper, when an old player places a chest next to a single chest, LegacyBridge joins them, so everyone sees the same double chest. Behind Velocity it can't, and a chest placed while sneaking stays single on the server while the old player sees a double one.
 - **Use an address without SRV.** Old clients don't look up SRV records. Give old players an address that points straight at the server (an A record), with the port if it isn't 25565.
 - **1.4.x shows the server as outdated in the list.** 1.4 and 1.5 send the exact same ping, so the bridge can't tell them apart until it has seen a login. Join once with Direct Connect; after that the list knows your version.
 - **Behind a TCP proxy that sends a PROXY header** (some DDoS shields), the gate can't read the first byte on the main port. Set `extra-port` and send old players there.

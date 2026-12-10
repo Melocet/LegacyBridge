@@ -67,7 +67,7 @@ public final class LegacyBridge {
     private volatile ServerSocket extraSocket;
 
     // kick messages, § codes
-    final String msgUnsupported, msgOutdated, msgVerifyFailed, msgNoAccount, msgUnreachable, msgInvalidName;
+    final String msgUnsupported, msgOutdated, msgVerifyFailed, msgNoAccount, msgUnreachable, msgInvalidName, msgNoVehicles;
 
     public LegacyBridge(Config c, Platform platform) {
         this.platform = platform;
@@ -105,6 +105,7 @@ public final class LegacyBridge {
         msgNoAccount = c.message("no-account", "Couldn't find your Mojang account.");
         msgUnreachable = c.message("server-unreachable", "&cCouldn't reach the server, please try again.");
         msgInvalidName = c.message("invalid-name", "Invalid username");
+        msgNoVehicles = c.message("no-vehicles", "&7Boats, minecarts and horses don't work with your Minecraft version.");
         status = new Status(this);
     }
 

@@ -27,7 +27,7 @@ public class TestClient152 {
     static final List<String> chat = new ArrayList<>();
     static int dimension;
     static double px, py, pz;
-    static boolean spawned, placed, opened, closed, cleared; static int drops; static long openedAt; static int lastClick; static int rideTicks, teleports; static long lastRide; static boolean movedAfter;
+    static boolean spawned, placed, opened, closed, cleared; static int drops; static long openedAt; static int lastClick; static boolean chestPlaced; static int rideTicks, teleports; static long lastRide; static boolean movedAfter;
     static long chatAt;
     static final java.util.Set<Integer> maps = new java.util.HashSet<>(); static int mapPackets;
     static int openWid = -1, action = 0, mobEid = 0, hits = 0; static long hitAt;
@@ -139,6 +139,15 @@ public class TestClient152 {
                 if (System.getenv("MOVEAFTER") != null && rideTicks >= 40 && !movedAfter && System.currentTimeMillis() - lastRide > 2000) {
                     px += 1; out.writeByte(0x0B); out.writeDouble(px); out.writeDouble(py); out.writeDouble(py + 1.62); out.writeDouble(pz); out.writeBoolean(true); out.flush();
                     movedAfter = true; System.out.println("MOVED to " + px + " " + py + " " + pz + " (answered " + teleports + " teleports)");
+                }
+                // PLACECHEST=x,y,z: sneak, then put a chest on top of that block (the server gave a chest)
+                if (chatted && !chestPlaced && System.getenv("PLACECHEST") != null && System.currentTimeMillis() - chatAt > 3000) {
+                    String[] c = System.getenv("PLACECHEST").split(",");
+                    out.writeByte(0x13); out.writeInt(0); out.writeByte(1);
+                    out.writeByte(0x0F); out.writeInt(Integer.parseInt(c[0])); out.writeByte(Integer.parseInt(c[1])); out.writeInt(Integer.parseInt(c[2])); out.writeByte(1);
+                    out.writeShort(54); out.writeByte(1); out.writeShort(0); out.writeShort(-1); out.writeByte(8); out.writeByte(16); out.writeByte(8);
+                    out.writeByte(0x13); out.writeInt(0); out.writeByte(2); out.flush();
+                    chestPlaced = true; System.out.println("PLACED CHEST sneaking on " + System.getenv("PLACECHEST"));
                 }
                 // CHEST=x,y,z: right-click that block 3 s after joining (CLICKS then picks slots in the window it opens)
                 if (chatted && !opened && System.getenv("CHEST") != null && System.currentTimeMillis() - chatAt > 3000) {

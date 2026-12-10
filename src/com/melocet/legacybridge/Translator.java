@@ -40,6 +40,10 @@ final class Translator {
     /** Map ids the client has data for: old clients crash drawing a map they have no data for. */
     private final java.util.Set<Integer> knownMaps = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
+    /** Boats and rideable minecarts in view, which old players are kept out of; when they were last told. */
+    private final java.util.Set<Integer> rideable = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private volatile long vehicleNote;
+
     /** The vehicle this player rides (-1 none), and whether it is sneaking: for 1.5 steering. */
     private volatile int vehicle = -1;
     private volatile boolean sneaking;
@@ -131,7 +135,7 @@ final class Translator {
             case 0x01: { // join game
                 int eid = b.readInt(); int gm = b.readUByte(); int dim = b.readByte(); int diff = b.readUByte(); int max = b.readUByte();
                 String lt = levelType(b.readString());
-                playerEid = eid; dimension = dim; lastGameMode = gm & 7; kinds.clear(); playerPos.clear(); vehicle = -1; knownMaps.clear(); columns.clear(); kinds.put(eid, PLAYER); rainFlag = rainShown = false; rainLevel = -1;
+                playerEid = eid; dimension = dim; lastGameMode = gm & 7; kinds.clear(); playerPos.clear(); rideable.clear(); vehicle = -1; knownMaps.clear(); columns.clear(); kinds.put(eid, PLAYER); rainFlag = rainShown = false; rainLevel = -1;
                 return pk(0x01).int32(eid).str16(lt).byt(gm).byt(dim).byt(diff).byt(0).byt(Math.min(max, 127)).done();
             }
             case 0x02: { // chat
@@ -163,7 +167,7 @@ final class Translator {
                 lastGameMode = gm & 7;
                 boolean wasRaining = rainShown;
                 lastRespawn = System.currentTimeMillis();
-                dimension = dim; kinds.clear(); playerPos.clear(); vehicle = -1; knownMaps.clear(); kinds.put(playerEid, PLAYER); rainFlag = rainShown = false; rainLevel = -1; knownBlocks.clear(); columns.clear();
+                dimension = dim; kinds.clear(); playerPos.clear(); rideable.clear(); vehicle = -1; knownMaps.clear(); kinds.put(playerEid, PLAYER); rainFlag = rainShown = false; rainLevel = -1; knownBlocks.clear(); columns.clear();
                 client.send(pk(0x09).int32(dim).byt(diff).byt(gm).shrt(256).str16(lt).done());
                 // 1.5.2 keeps its world (and weather) on a respawn into the same dimension: stop old rain
                 if (wasRaining) client.send(pk(0x46).byt(2).byt(0).done());
@@ -216,6 +220,7 @@ final class Translator {
                 if (type == 10 && data > 5) data = 0;                           // command block minecart
                 kinds.put(eid, OBJECT + type);
                 y += vehicleLift(type);
+                if (type == 1 || (type == 10 && data == 0)) rideable.add(eid); else rideable.remove(eid);
                 if (four && type == 10) { type = data == 1 || data == 5 ? 11 : data == 2 ? 12 : 10; data = 0; }   // 1.4: one type per minecart
                 if (fourOld && type == 76) return null;                         // firework rocket (1.4.6+)
                 if (fourOld && type == 2) { pendingItems.put(eid, new int[]{x, y, z, vx, vy, vz}); return null; }   // sent as 0x15 with its item
@@ -241,7 +246,7 @@ final class Translator {
             case 0x12: return pk(0x1C).int32(b.readInt()).shrt(b.readShort()).shrt(b.readShort()).shrt(b.readShort()).done();
             case 0x13: { // destroy entities, at most 127 per 1.5 packet
                 int n = b.readUByte(); List<Integer> ids = new ArrayList<>();
-                for (int i = 0; i < n; i++) { int e = b.readInt(); ids.add(e); kinds.remove(e); playerPos.remove(e); pendingItems.remove(e); }
+                for (int i = 0; i < n; i++) { int e = b.readInt(); ids.add(e); kinds.remove(e); playerPos.remove(e); rideable.remove(e); pendingItems.remove(e); }
                 for (int i = 0; i < ids.size(); i += 127) {
                     int c = Math.min(127, ids.size() - i);
                     Buf.Out o = pk(0x1D).byt(c);
@@ -754,6 +759,15 @@ final class Translator {
                 case 0x03 -> up.send(0x01, new Buf.Out().str(Chat.clientChat(Buf.readStr16(in, 256))).done());
                 case 0x07 -> { in.readInt(); int target = in.readInt(); int btn = in.readByte();
                     dbg("use entity " + target + (btn == 0 ? " (right click)" : " (attack)"));
+                    // Boats, minecarts and horses can't be driven by old clients on 1.9+ servers (the rider's
+                    // game moves them there), so don't let them get on. Horse-like mobs all reach 1.6 as 100.
+                    Integer tk = kinds.get(target);
+                    if (btn == 0 && (rideable.contains(target) || (tk != null && tk == 100))) {
+                        long now = System.currentTimeMillis();
+                        if (now - vehicleNote > 3000 && !client.bridge.msgNoVehicles.isEmpty()) client.send(pk(0x03).str16(six ? Chat.jsonText(client.bridge.msgNoVehicles) : client.bridge.msgNoVehicles).done());
+                        vehicleNote = now;
+                        break;
+                    }
                     // Right click: since 26.1 servers only take an interaction with a click point (the old
                     // "interact at"), and ViaBackwards drops one without. Via carries the 1.7 mouse byte
                     // straight into the 1.8 action, so send action 2 with a point (centre of the entity),

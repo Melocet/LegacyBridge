@@ -51,7 +51,7 @@ final class Session implements Runnable {
         }
     }
 
-    private final LegacyBridge bridge;
+    final LegacyBridge bridge;
     private final Conn conn;
     private final String ip;
     /** The address the player typed (1.2.5 and newer send it), for the server's forced hosts. */
