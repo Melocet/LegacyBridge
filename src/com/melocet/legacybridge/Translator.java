@@ -443,7 +443,6 @@ final class Translator {
         }
     }
 
-    /** What the 1.5.2 client was last told is at a spot (chunk data + later updates), id << 4 | meta, or -1. */
     /** A closed bottom trapdoor: 3/16 high and solid on 1.4/1.5, unlike the pressure plate a carpet usually becomes. */
     private static final int HANGING_CARPET = 96 << 4;
 
@@ -471,6 +470,7 @@ final class Translator {
         };
     }
 
+    /** What the 1.5.2 client was last told is at a spot (chunk data + later updates), id << 4 | meta, or -1. */
     private int blockAt(int x, int y, int z) {
         byte[][] col = columns.get(colKey(x >> 4, z >> 4));
         if (col == null || y < 0 || y > 255) return -1;
