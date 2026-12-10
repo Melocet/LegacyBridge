@@ -10,7 +10,7 @@ import java.util.zip.Deflater;
 import java.util.zip.Inflater;
 
 /**
- * The last step for 1.3.x (39), 1.2.5 (29), 1.1 (23) and 1.0 (22) clients: the {@link Translator} writes the
+ * The last step for 1.3.x (39), 1.2.4-1.2.5 (29), 1.2.1-1.2.3 (28), 1.1 (23) and 1.0 (22) clients: the {@link Translator} writes the
  * 1.4.2 stream, this rewrites each 1.4.2 packet into the client's own format (spec/142-to-10.md).
  * Block and item ids are already the client's (Remap.blockOld/itemOld); this changes layouts, drops what the
  * client lacks (an unknown packet id kills these clients) and rebuilds chunks.
@@ -85,7 +85,7 @@ final class Down {
                 if (cp == 39) return p;
                 int g = (gm & 7) == 1 ? 1 : 0;
                 Buf.Out o = pk(0x01).int32(eid).str16("");
-                if (cp == 29) return o.str16(lt).int32(g).int32(dim).byt(diff).byt(0).byt(max).done();
+                if (cp >= 28) return o.str16(lt).int32(g).int32(dim).byt(diff).byt(0).byt(max).done();
                 o.int64(seed);
                 if (cp == 23) o.str16(lt);
                 return o.int32(g).byt(dim).byt(diff).byt(128).byt(max).done();
@@ -103,7 +103,7 @@ final class Down {
                 dimension = dim; hidden.clear(); filter.clear();
                 if (cp == 39) return p;
                 int g = (gm & 7) == 1 ? 1 : 0;
-                if (cp == 29) return pk(0x09).int32(dim).byt(diff).byt(g).shrt(h).str16(lt).done();
+                if (cp >= 28) return pk(0x09).int32(dim).byt(diff).byt(g).shrt(h).str16(lt).done();
                 Buf.Out o = pk(0x09).byt(dim).byt(diff).byt(g).shrt(128).int64(seed);
                 if (cp == 23) o.str16(lt);
                 return o.done();
@@ -154,7 +154,7 @@ final class Down {
                 }
                 if (mode != 0) filter.put(eid, mode); else filter.remove(eid);
                 Buf.Out o = pk(0x18).int32(eid).byt(type).int32(x).int32(y).int32(z).byt(yaw).byt(pitch);
-                if (cp >= 29) o.byt(head);
+                if (cp >= 28) o.byt(head);
                 if (cp == 39) o.shrt(vx).shrt(vy).shrt(vz);
                 meta(b, o, mode);
                 if (cp < 39 && (vx | vy | vz) != 0) { out(o.done()); return pk(0x1C).int32(eid).shrt(vx).shrt(vy).shrt(vz).done(); }
@@ -251,7 +251,7 @@ final class Down {
             }
             case 0xCA: { // abilities: byte flags, byte fly, byte walk
                 if (cp == 39) return p;
-                if (cp <= 23) return null;
+                if (cp <= 28) return null;                                      // abilities: 1.2.4
                 int f = b.readByte();
                 return pk(0xCA).bool((f & 1) != 0).bool((f & 2) != 0).bool((f & 4) != 0).bool((f & 8) != 0).done();
             }
@@ -412,7 +412,7 @@ final class Down {
             out(pk(0x32).int32(cx).int32(cz).bool(true).done());
             loaded.add(k);
         }
-        if (cp == 29) return pk(0x33).int32(cx).int32(cz).bool(g).shrt(primary).shrt(0).int32(len).int32(0).bytes(z).done();
+        if (cp >= 28) return pk(0x33).int32(cx).int32(cz).bool(g).shrt(primary).shrt(0).int32(len).int32(0).bytes(z).done();
         cuboids(cx, cz, g, primary, inflate(z), 0);
         return null;
     }
@@ -428,7 +428,7 @@ final class Down {
             long k = key(cx, cz);
             if (!loaded.contains(k)) { out(pk(0x32).int32(cx).int32(cz).bool(true).done()); loaded.add(k); }
             if (off + size > d.length) break;
-            if (cp == 29) {
+            if (cp >= 28) {
                 byte[] z = deflate(java.util.Arrays.copyOfRange(d, off, off + size));
                 out(pk(0x33).int32(cx).int32(cz).bool(true).shrt(primary).shrt(0).int32(z.length).int32(0).bytes(z).done());
             } else {
@@ -484,7 +484,7 @@ final class Down {
 
     /** 1.4.2 0x34 -> 1.1/1.0: positions, then ids, then metas; nothing above y 127. */
     private byte[] multi(Buf b, byte[] p) throws IOException {
-        if (cp >= 29) return p;
+        if (cp >= 28) return p;
         int cx = b.readInt(), cz = b.readInt(), n = b.readUShort(); b.readInt();
         if (!loaded.contains(key(cx, cz))) return null;
         int[] pos = new int[n], blk = new int[n]; int m = 0;

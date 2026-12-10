@@ -233,7 +233,7 @@ final class Session implements Runnable {
         }
         String user = Buf.readStr16(in, 16);
         switch (protocol) {
-            case 29 -> { Buf.readStr16(in, 16); in.readInt(); in.readInt(); in.readByte(); in.readByte(); in.readByte(); }
+            case 28, 29 -> { Buf.readStr16(in, 16); in.readInt(); in.readInt(); in.readByte(); in.readByte(); in.readByte(); }
             case 23 -> { in.readLong(); Buf.readStr16(in, 16); in.readInt(); in.readByte(); in.readByte(); in.readByte(); in.readByte(); }
             default -> { in.readLong(); in.readInt(); in.readByte(); in.readByte(); in.readByte(); in.readByte(); }
         }

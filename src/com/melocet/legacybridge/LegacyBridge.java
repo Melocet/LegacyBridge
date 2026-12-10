@@ -35,7 +35,8 @@ public final class LegacyBridge {
     static {
         PROTOCOLS.put("1.0", 22);
         PROTOCOLS.put("1.1", 23);
-        PROTOCOLS.put("1.2.5", 29);
+        PROTOCOLS.put("1.2.3", 28);                                             // 1.2.1-1.2.3
+        PROTOCOLS.put("1.2.5", 29);                                             // 1.2.4-1.2.5
         PROTOCOLS.put("1.3.2", 39);
         PROTOCOLS.put("1.4.2", 47);
         PROTOCOLS.put("1.4.5", 49);

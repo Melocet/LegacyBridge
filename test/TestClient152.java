@@ -39,7 +39,7 @@ public class TestClient152 {
     static boolean old() { return proto < 47; }
     static boolean pre13() { return proto < 39; }
     static final java.util.Set<Long> cols = new java.util.HashSet<>();
-    static int maxBlock() { return six() ? 173 : proto == 39 ? 136 : proto == 29 ? 124 : proto < 29 ? 122 : four() ? 145 : 158; }
+    static int maxBlock() { return six() ? 173 : proto == 39 ? 136 : (proto == 29 || proto == 28) ? 124 : proto < 28 ? 122 : four() ? 145 : 158; }
     static boolean oldNbt(int id) { return (id >= 256 && id <= 259) || id == 261 || (id >= 267 && id <= 279) || (id >= 283 && id <= 286) || (id >= 290 && id <= 294) || (id >= 298 && id <= 317) || id == 346 || id == 359; }
 
     public static void main(String[] a) throws Exception {
@@ -60,11 +60,11 @@ public class TestClient152 {
         out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()));
         int id;
         if (pre13()) {
-            out.writeByte(0x02); wstr(proto == 29 ? name + ";" + host + ":" + port : name); out.flush();
+            out.writeByte(0x02); wstr((proto == 29 || proto == 28) ? name + ";" + host + ":" + port : name); out.flush();
             id = in.readUnsignedByte(); if (id != 0x02) throw new IOException("expected 0x02, got " + id + (id == 0xFF ? " " + str(in) : ""));
             System.out.println("serverId=" + str(in));
             out.writeByte(0x01); out.writeInt(proto); wstr(name);
-            if (proto == 29) { wstr(""); out.writeInt(0); out.writeInt(0); out.write(new byte[3]); }
+            if ((proto == 29 || proto == 28)) { wstr(""); out.writeInt(0); out.writeInt(0); out.write(new byte[3]); }
             else if (proto == 23) { out.writeLong(0); wstr(""); out.writeInt(0); out.write(new byte[4]); }
             else { out.writeLong(0); out.writeInt(0); out.write(new byte[4]); }
             out.flush();
@@ -109,7 +109,7 @@ public class TestClient152 {
                     for (int[] d : new int[][]{{2, 0}, {0, 2}, {-2, 0}, {0, -2}}) {
                         out.writeByte(0x0F); out.writeInt(fx + d[0]); out.writeByte(fy - 1); out.writeInt(fz + d[1]); out.writeByte(1);
                         out.writeShort(3); out.writeByte(64); out.writeShort(0); if (proto > 29) out.writeShort(-1);
-                        out.writeByte(8); out.writeByte(16); out.writeByte(8);
+                        if (proto >= 39) { out.writeByte(8); out.writeByte(16); out.writeByte(8); }
                     }
                     out.flush();
                     System.out.println("PLACED 4 dirt around " + fx + "," + fy + "," + fz);
@@ -145,7 +145,7 @@ public class TestClient152 {
                     String[] c = System.getenv("PLACECHEST").split(",");
                     out.writeByte(0x13); out.writeInt(0); out.writeByte(1);
                     out.writeByte(0x0F); out.writeInt(Integer.parseInt(c[0])); out.writeByte(Integer.parseInt(c[1])); out.writeInt(Integer.parseInt(c[2])); out.writeByte(1);
-                    out.writeShort(54); out.writeByte(1); out.writeShort(0); out.writeShort(-1); out.writeByte(8); out.writeByte(16); out.writeByte(8);
+                    out.writeShort(54); out.writeByte(1); out.writeShort(0); out.writeShort(-1); if (proto >= 39) { out.writeByte(8); out.writeByte(16); out.writeByte(8); }
                     out.writeByte(0x13); out.writeInt(0); out.writeByte(2); out.flush();
                     chestPlaced = true; System.out.println("PLACED CHEST sneaking on " + System.getenv("PLACECHEST"));
                 }
@@ -153,7 +153,7 @@ public class TestClient152 {
                 if (chatted && !opened && System.getenv("CHEST") != null && System.currentTimeMillis() - chatAt > 3000) {
                     String[] c = System.getenv("CHEST").split(",");
                     out.writeByte(0x0F); out.writeInt(Integer.parseInt(c[0])); out.writeByte(Integer.parseInt(c[1])); out.writeInt(Integer.parseInt(c[2])); out.writeByte(1);
-                    out.writeShort(-1); out.writeByte(8); out.writeByte(8); out.writeByte(8); out.flush();
+                    out.writeShort(-1); if (proto >= 39) { out.writeByte(8); out.writeByte(8); out.writeByte(8); } out.flush();
                     System.out.println("RIGHT-CLICK " + System.getenv("CHEST"));
                     opened = true; openedAt = System.currentTimeMillis();
                 }
@@ -178,13 +178,17 @@ public class TestClient152 {
     static void read(int id) throws Exception {
         switch (id) {
             case 0x00 -> { int k = in.readInt(); out.writeByte(0); out.writeInt(k); out.flush(); }
-            case 0x01 -> { in.readInt(); System.out.println("LOGIN"); if (proto == 29) { str(in); str(in); in.readInt(); dimension = in.readInt(); skip(3); } else if (proto == 23) { str(in); in.readLong(); str(in); in.readInt(); dimension = in.readByte(); skip(3); } else if (proto == 22) { str(in); in.readLong(); in.readInt(); dimension = in.readByte(); skip(3); } else { str(in); in.readByte(); dimension = in.readByte(); in.readByte(); in.readByte(); in.readByte(); } }
+            case 0x01 -> { in.readInt(); System.out.println("LOGIN"); if ((proto == 29 || proto == 28)) { str(in); str(in); in.readInt(); dimension = in.readInt(); skip(3); } else if (proto == 23) { str(in); in.readLong(); str(in); in.readInt(); dimension = in.readByte(); skip(3); } else if (proto == 22) { str(in); in.readLong(); in.readInt(); dimension = in.readByte(); skip(3); } else { str(in); in.readByte(); dimension = in.readByte(); in.readByte(); in.readByte(); in.readByte(); } }
             case 0x03 -> { String m = str(in); if (!six() && m.length() > 119) problems.add("chat > 119"); if (six() && !m.startsWith("{")) problems.add("1.6 chat not JSON"); chat.add(m.replaceAll("§.", "")); }
             case 0x04 -> skip(old() ? 8 : 16);
             case 0x05 -> { if (proto <= 29) { skip(6); int it = in.readShort(); if (it >= 0) checkItem(it); skip(2); } else { skip(6); slot(); } }
             case 0x06 -> skip(12);
-            case 0x08 -> { float hp = six() ? in.readFloat() : in.readShort(); skip(six() ? 6 : 6); if (hp <= 0) { System.out.println("DEAD, respawning"); out.writeByte(0xCD); out.writeByte(1); out.flush(); } }
-            case 0x09 -> { cols.clear(); if (proto < 29) { dimension = in.readByte(); skip(12); if (proto == 23) str(in); } else { dimension = in.readInt(); skip(4); str(in); } System.out.println("RESPAWN " + dimension); }
+            case 0x08 -> { float hp = six() ? in.readFloat() : in.readShort(); skip(six() ? 6 : 6); if (hp <= 0) { System.out.println("DEAD, respawning");
+                if (proto >= 39) { out.writeByte(0xCD); out.writeByte(1); }
+                else if ((proto == 29 || proto == 28)) { out.writeByte(0x09); out.writeInt(0); out.writeByte(0); out.writeByte(0); out.writeShort(256); wstr("default"); }
+                else { out.writeByte(0x09); out.writeByte(0); out.writeByte(1); out.writeByte(0); out.writeShort(128); out.writeLong(0); if (proto == 23) wstr("default"); }
+                out.flush(); } }
+            case 0x09 -> { cols.clear(); if (proto < 28) { dimension = in.readByte(); skip(12); if (proto == 23) str(in); } else { dimension = in.readInt(); skip(4); str(in); } System.out.println("RESPAWN " + dimension); }
             case 0x0D -> { px = in.readDouble(); double eye = in.readDouble(); py = in.readDouble(); pz = in.readDouble(); if (py < 0) problems.add("teleported to y=" + Math.round(py) + " (old clients see only 0-255)"); float yaw = in.readFloat(), pitch = in.readFloat(); boolean tg = in.readBoolean(); if (System.getenv("ECHO") != null) { out.writeByte(0x0D); out.writeDouble(px); out.writeDouble(py); out.writeDouble(eye); out.writeDouble(pz); out.writeFloat(yaw); out.writeFloat(pitch); out.writeBoolean(tg); out.flush(); teleports++; }
                 if (Math.abs(eye - py - 1.62) > 0.01) problems.add("0x0D stance/y mismatch");
                 out.writeByte(0x0D); out.writeDouble(px); out.writeDouble(py); out.writeDouble(py + 1.62); out.writeDouble(pz); out.writeFloat(yaw); out.writeFloat(pitch); out.writeBoolean(true); out.flush();
@@ -196,7 +200,7 @@ public class TestClient152 {
             case 0x14 -> { in.readInt(); String n = str(in); if (n.length() > 16) problems.add("player name > 16"); skip(14); int item = in.readUnsignedShort(); checkItem(item); if (proto > 29 && meta() == 0) problems.add("0x14 player spawn with empty metadata"); }
             case 0x16 -> skip(8);
             case 0x17 -> { int oeid = in.readInt(); int t = in.readUnsignedByte(); if (String.valueOf(t).equals(System.getenv("FRAME")) && mobEid == 0) { mobEid = oeid; System.out.println("FRAME " + oeid); } if (fourOld() && (t == 2 || t == 76)) problems.add("object type " + t + " sent to " + proto); if (four() && t == 10) { } skip(fourOld() ? 12 : 14); int d = in.readInt(); if (d > 0) skip(6); if (System.getenv("LOG_BLOCKS") != null) System.out.println("OBJECT " + t + " data " + d); if (four() && t == 10 && d != 0) problems.add("minecart data " + d); }
-            case 0x18 -> { int meid = in.readInt(); int t = in.readUnsignedByte(); if (mobEid == 0 && String.valueOf(t).equals(System.getenv().getOrDefault("ATTACKTYPE", String.valueOf(t)))) mobEid = meid; if (System.getenv("ATTACK") != null) System.out.println("MOB " + meid + " type " + t); if (t == 100 && !six()) problems.add("horse mob sent"); if (old() && t >= 64 && t <= 66) problems.add("mob " + t); if (proto < 29 && (t == 98 || t == 99)) problems.add("mob " + t); skip(proto < 29 ? 14 : proto == 29 ? 15 : 21); if (meta() == 0) problems.add("0x18 mob spawn with empty metadata (crashes real clients)"); }
+            case 0x18 -> { int meid = in.readInt(); int t = in.readUnsignedByte(); if (mobEid == 0 && String.valueOf(t).equals(System.getenv().getOrDefault("ATTACKTYPE", String.valueOf(t)))) mobEid = meid; if (System.getenv("ATTACK") != null) System.out.println("MOB " + meid + " type " + t); if (t == 100 && !six()) problems.add("horse mob sent"); if (old() && t >= 64 && t <= 66) problems.add("mob " + t); if (proto < 28 && (t == 98 || t == 99)) problems.add("mob " + t); skip(proto < 28 ? 14 : (proto == 29 || proto == 28) ? 15 : 21); if (meta() == 0) problems.add("0x18 mob spawn with empty metadata (crashes real clients)"); }
             case 0x19 -> { in.readInt(); str(in); skip(16); }
             case 0x1A -> skip(18);
             case 0x1C -> skip(10);
@@ -207,7 +211,7 @@ public class TestClient152 {
             case 0x20 -> skip(6);
             case 0x21 -> skip(9);
             case 0x22 -> skip(18);
-            case 0x23 -> { if (proto < 29) problems.add("0x23 sent to " + proto); skip(5); }
+            case 0x23 -> { if (proto < 28) problems.add("0x23 sent to " + proto); skip(5); }
             case 0x26 -> { int se = in.readInt(); int st = in.readByte(); if (System.getenv("ATTACK") != null && se == mobEid) System.out.println("STATUS " + se + " = " + st); }
             case 0x27 -> skip(six() ? 9 : 8);
             case 0x2C -> { if (!six()) throw new IOException("0x2C sent to 1.5.2"); in.readInt(); int n = in.readInt(); for (int i = 0; i < n; i++) { str(in); in.readDouble(); if (proto >= 74) { int m = in.readShort(); skip(m * 25); } } }
@@ -216,16 +220,16 @@ public class TestClient152 {
             case 0x29 -> { in.readInt(); int e = in.readByte(); if (e < 1 || e > (six() ? 23 : 20)) problems.add("effect " + e); skip(3); }
             case 0x2A -> { in.readInt(); in.readByte(); }
             case 0x2B -> skip(8);
-            case 0x33 -> { if (proto < 29) { int bx = in.readInt(); int by = in.readShort(); int bz = in.readInt(); int sx = in.readUnsignedByte() + 1, sy = in.readUnsignedByte() + 1, sz = in.readUnsignedByte() + 1; byte[] dd = inflate(bytes(in.readInt()));
+            case 0x33 -> { if (proto < 28) { int bx = in.readInt(); int by = in.readShort(); int bz = in.readInt(); int sx = in.readUnsignedByte() + 1, sy = in.readUnsignedByte() + 1, sz = in.readUnsignedByte() + 1; byte[] dd = inflate(bytes(in.readInt()));
                     if (!cols.contains((long) (bx >> 4) << 32 | ((bz >> 4) & 0xFFFFFFFFL))) problems.add("cuboid for an unloaded column"); if (dd.length != sx * sy * sz * 5 / 2) problems.add("cuboid size " + dd.length); if (by + sy > 128) problems.add("cuboid above 128");
                     for (int q = 0; q < sx * sy * sz && q < dd.length; q++) if ((dd[q] & 0xFF) > maxBlock()) { problems.add("chunk block " + (dd[q] & 0xFF)); break; } break; }
-                int ccx = in.readInt(), ccz = in.readInt(); boolean g = in.readBoolean(); int p = in.readUnsignedShort(), ad = in.readUnsignedShort(); int zl = in.readInt(); if (proto == 29) { in.readInt(); if (!cols.contains((long) ccx << 32 | (ccz & 0xFFFFFFFFL)) && !(g && p == 0)) problems.add("chunk for an unloaded column"); if (g && p == 0) problems.add("1.2.5 unload by 0x33"); } byte[] z = bytes(zl);
+                int ccx = in.readInt(), ccz = in.readInt(); boolean g = in.readBoolean(); int p = in.readUnsignedShort(), ad = in.readUnsignedShort(); int zl = in.readInt(); if ((proto == 29 || proto == 28)) { in.readInt(); if (!cols.contains((long) ccx << 32 | (ccz & 0xFFFFFFFFL)) && !(g && p == 0)) problems.add("chunk for an unloaded column"); if (g && p == 0) problems.add("1.2.5 unload by 0x33"); } byte[] z = bytes(zl);
                 if (four() && ad != 0) problems.add("add mask for 1.4"); checkChunk(inflate(z), new int[][]{{p, ad}}, fourOld() || dimension == 0, g); }
-            case 0x34 -> { if (proto < 29) { in.readInt(); in.readInt(); int n = in.readUnsignedShort(); for (int q = 0; q < n; q++) if ((in.readUnsignedShort() & 255) >= 128) problems.add("0x34 above 128"); for (int q = 0; q < n; q++) checkBlock(in.readUnsignedByte()); skip(n); break; }
+            case 0x34 -> { if (proto < 28) { in.readInt(); in.readInt(); int n = in.readUnsignedShort(); for (int q = 0; q < n; q++) if ((in.readUnsignedShort() & 255) >= 128) problems.add("0x34 above 128"); for (int q = 0; q < n; q++) checkBlock(in.readUnsignedByte()); skip(n); break; }
                 int cx = in.readInt(), cz = in.readInt(); int n = in.readUnsignedShort(); int len = in.readInt(); if (len != n * 4) problems.add("0x34 len");
                 for (int i = 0; i < n; i++) { int pos = in.readUnsignedShort(); int b = in.readUnsignedShort(); checkBlock(b >> 4);
                     if (System.getenv("LOG_BLOCKS") != null) System.out.println("MULTI " + (cx * 16 + (pos >> 12)) + "," + (pos & 255) + "," + (cz * 16 + (pos >> 8 & 15)) + " = " + (b >> 4) + ":" + (b & 15)); } }
-            case 0x35 -> { int x = in.readInt(); int y = in.readUnsignedByte(); int z = in.readInt(); int b = proto <= 29 ? in.readUnsignedByte() : in.readUnsignedShort(); if (proto < 29 && y >= 128) problems.add("0x35 above 128"); int m = in.readByte(); checkBlock(b);
+            case 0x35 -> { int x = in.readInt(); int y = in.readUnsignedByte(); int z = in.readInt(); int b = proto <= 29 ? in.readUnsignedByte() : in.readUnsignedShort(); if (proto < 28 && y >= 128) problems.add("0x35 above 128"); int m = in.readByte(); checkBlock(b);
                 if (System.getenv("LOG_BLOCKS") != null) System.out.println("BLOCK " + x + "," + y + "," + z + " = " + b + ":" + m); }
             case 0x36 -> { if (proto <= 29) skip(12); else { int x = in.readInt(), y = in.readShort(), z = in.readInt(), b1 = in.readByte(), b2 = in.readByte(), bid = in.readShort(); if (System.getenv("CHEST") != null) System.out.println("BLOCK ACTION " + x + "," + y + "," + z + " " + b1 + "/" + b2 + " block " + bid); } }
             case 0x37 -> { if (proto <= 29) problems.add("0x37 sent to " + proto); skip(17); }
@@ -250,10 +254,10 @@ public class TestClient152 {
             case 0x82 -> { skip(10); for (int i = 0; i < 4; i++) if (str(in).length() > 15) problems.add("sign line > 15"); }
             case 0x83 -> { in.readShort(); maps.add((int) in.readShort()); byte[] md = bytes(proto < 49 ? in.readUnsignedByte() : in.readUnsignedShort()); mapPackets++;
                 if (md.length > 3 && md[0] == 0) for (int i = 3; i < md.length; i++) if ((md[i] & 255) >> 2 > 13) { problems.add("map color " + ((md[i] & 255) >> 2) + " (old clients know 0-13, crashes them)"); break; } }
-            case 0x84 -> { if (proto < 29) throw new IOException("0x84 sent to " + proto); if (proto == 29) { skip(23); break; } skip(11); int n = in.readShort(); if (n > 0) skip(n); }
+            case 0x84 -> { if (proto < 28) throw new IOException("0x84 sent to " + proto); if ((proto == 29 || proto == 28)) { skip(23); break; } skip(11); int n = in.readShort(); if (n > 0) skip(n); }
             case 0xC8 -> skip(six() ? 8 : 5);
             case 0xC9 -> { if (str(in).length() > 16) problems.add("list name > 16"); skip(3); }
-            case 0xCA -> { if (proto < 29) throw new IOException("0xCA sent to " + proto); if (proto == 29) { skip(4); break; } in.readByte(); if (six()) { in.readFloat(); in.readFloat(); } else { int f = in.readByte(), w = in.readByte(); if (f < 0 || w < 0) problems.add("negative speed"); } }
+            case 0xCA -> { if (proto <= 28) throw new IOException("0xCA sent to " + proto); if ((proto == 29 || proto == 28)) { skip(4); break; } in.readByte(); if (six()) { in.readFloat(); in.readFloat(); } else { int f = in.readByte(), w = in.readByte(); if (f < 0 || w < 0) problems.add("negative speed"); } }
             case 0xCB -> { if (proto <= 29) throw new IOException("0xCB sent to " + proto); str(in); }
             case 0xCE -> { if (four()) throw new IOException("scoreboard sent to 1.4"); str(in); str(in); in.readByte(); }
             case 0xCF -> { if (four()) throw new IOException("scoreboard sent to 1.4"); str(in); int m = in.readByte(); if (m != 1) { str(in); in.readInt(); } }
@@ -268,7 +272,7 @@ public class TestClient152 {
 
     static void checkBlock(int id) { if (id > maxBlock()) problems.add("block id " + id); }
     static void checkItem(int id) {
-        if (old()) { int mx = proto == 39 ? 388 : proto == 29 ? 385 : proto == 23 ? 383 : 382; if ((id > maxBlock() && id < 256) || (id > mx && id < 2256) || id > 2266) problems.add("item id " + id); return; }
+        if (old()) { int mx = proto == 39 ? 388 : (proto == 29 || proto == 28) ? 385 : proto == 23 ? 383 : 382; if ((id > maxBlock() && id < 256) || (id > mx && id < 2256) || id > 2266) problems.add("item id " + id); return; }
         if (four() && ((id > 145 && id < 256) || (id > (proto >= 51 ? 403 : 400) && id < 2256) || id > (proto >= 49 ? 2267 : 2266))) { problems.add("item id " + id); return; }
         if (id > (six() ? 421 : 408) && (id < 2256 || id > 2267)) problems.add("item id " + id); }
 

@@ -869,7 +869,7 @@ final class Translator {
                 case 0xCD -> { int st = in.readByte(); dbg("client status " + st);
                     if (st == 1) respawnClicked(); }
                 case 0x09 -> { if (cp <= 29) {   // 1.2.5 and older ask to respawn with a respawn packet
-                        if (cp == 29) { in.readInt(); in.readByte(); in.readByte(); in.readShort(); Buf.readStr16(in, 32); }
+                        if (cp >= 28) { in.readInt(); in.readByte(); in.readByte(); in.readShort(); Buf.readStr16(in, 32); }
                         else { in.readByte(); in.readByte(); in.readByte(); in.readShort(); in.readLong(); if (cp == 23) Buf.readStr16(in, 32); }
                         respawnClicked(); break; }
                     in.readInt(); in.readByte(); in.readByte(); in.readShort(); Buf.readStr16(in, 32); }
@@ -1001,7 +1001,9 @@ final class Translator {
     /** Container slots each old window type has; -1 when this client has no such window. */
     private int slotsOf(int type) {
         return switch (type) {
-            case 1 -> 10; case 2 -> 3; case 3 -> 9; case 4 -> 1; case 5 -> 4; case 6 -> 3; case 7 -> 1; case 8 -> 3;
+            case 1 -> 10; case 2 -> 3; case 3 -> 9; case 4 -> 1; case 5 -> 4;
+            case 6 -> cp < 39 ? -3 : 3;                                       // villager trading: 1.3, and no use as a chest
+            case 7 -> cp < 47 ? -1 : 1; case 8 -> cp < 47 ? -1 : 3;           // beacon, anvil: 1.4
             case 9 -> four ? -1 : 5; case 10 -> four ? 9 : 9; case 11 -> six ? -2 : -1;
             default -> -1;
         };
@@ -1012,6 +1014,7 @@ final class Translator {
         if (container < 0) container = 0;
         if (op != null) {
             int want = op.type() == 0 ? (container % 9 == 0 && container >= 9 && container <= 54 ? container : -1) : slotsOf(op.type());
+            if (want == -3) { up.send(0x0D, new Buf.Out().byt(wid).done()); return; }
             if (want == container || want == -2) {
                 int type = op.type(); String title = op.title();
                 if (four && type == 10) { type = 3; if (!op.use()) title = "container.dispenser"; }   // dropper -> dispenser, same slots
