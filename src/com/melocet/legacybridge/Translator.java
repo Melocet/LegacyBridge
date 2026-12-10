@@ -781,7 +781,7 @@ final class Translator {
                 case 0xCD -> { int st = in.readByte(); dbg("client status " + st);
                     if (st == 1) respawnClicked(); }
                 case 0x09 -> { if (cp <= 29) {   // 1.2.5 and older ask to respawn with a respawn packet
-                        if (cp == 29) { in.readInt(); in.readByte(); in.readByte(); in.readShort(); Buf.readStr16(in, 32); }
+                        if (cp >= 28) { in.readInt(); in.readByte(); in.readByte(); in.readShort(); Buf.readStr16(in, 32); }
                         else { in.readByte(); in.readByte(); in.readByte(); in.readShort(); in.readLong(); if (cp == 23) Buf.readStr16(in, 32); }
                         respawnClicked(); break; }
                     in.readInt(); in.readByte(); in.readByte(); in.readShort(); Buf.readStr16(in, 32); }

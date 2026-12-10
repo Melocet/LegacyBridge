@@ -34,7 +34,7 @@ final class Session implements Runnable {
     static final int PROTOCOL_1_5_2 = 61;
     /** Old protocols the bridge speaks: 1.0 up to 1.6.4. */
     static final java.util.Map<Integer, String> SUPPORTED = java.util.Map.ofEntries(
-            java.util.Map.entry(22, "1.0"), java.util.Map.entry(23, "1.1"), java.util.Map.entry(29, "1.2.5"), java.util.Map.entry(39, "1.3.2"),
+            java.util.Map.entry(22, "1.0"), java.util.Map.entry(23, "1.1"), java.util.Map.entry(28, "1.2.3"), java.util.Map.entry(29, "1.2.5"), java.util.Map.entry(39, "1.3.2"),
             java.util.Map.entry(47, "1.4.2"), java.util.Map.entry(49, "1.4.5"), java.util.Map.entry(51, "1.4.7"), java.util.Map.entry(61, "1.5.2"),
             java.util.Map.entry(73, "1.6.1"), java.util.Map.entry(74, "1.6.2"), java.util.Map.entry(78, "1.6.4"));
     static final String RANGE = "1.0-26.4";
@@ -156,7 +156,7 @@ final class Session implements Runnable {
         Buf.readStr16(in, 255); // host the player typed
         in.readInt();           // port
         if (!SUPPORTED.containsKey(protocol)) {
-            kick(protocol < 39 ? "Outdated client! Please use 1.0 or newer" : "Please use 1.0, 1.1, 1.2.5, 1.3.2, 1.4.2, 1.4.5, 1.4.7, 1.5.2, 1.6.x or 1.7 and newer");
+            kick(protocol < 39 ? "Outdated client! Please use 1.0 or newer" : "Please use 1.0, 1.1, 1.2.x, 1.3.2, 1.4.2, 1.4.5, 1.4.7, 1.5.2, 1.6.x or 1.7 and newer");
             return;
         }
         if (protocol >= 47 && protocol < 73) LAST_PROTOCOL.put(ip, protocol);
@@ -233,13 +233,13 @@ final class Session implements Runnable {
         if (id == 0xFF) return;
         if (id != 0x01) { kick("Expected login"); return; }
         protocol = in.readInt();
-        if (protocol != 22 && protocol != 23 && protocol != 29) {
-            kick(protocol < 22 ? "Outdated client! Please use 1.0 or newer" : "Please use 1.0, 1.1, 1.2.5 or 1.3.2 and newer");
+        if (protocol != 22 && protocol != 23 && protocol != 28 && protocol != 29) {
+            kick(protocol < 22 ? "Outdated client! Please use 1.0 or newer" : "Please use 1.0, 1.1, 1.2.x or 1.3.2 and newer");
             return;
         }
         String user = Buf.readStr16(in, 16);
         switch (protocol) {
-            case 29 -> { Buf.readStr16(in, 16); in.readInt(); in.readInt(); in.readByte(); in.readByte(); in.readByte(); }
+            case 28, 29 -> { Buf.readStr16(in, 16); in.readInt(); in.readInt(); in.readByte(); in.readByte(); in.readByte(); }
             case 23 -> { in.readLong(); Buf.readStr16(in, 16); in.readInt(); in.readByte(); in.readByte(); in.readByte(); in.readByte(); }
             default -> { in.readLong(); in.readInt(); in.readByte(); in.readByte(); in.readByte(); in.readByte(); }
         }

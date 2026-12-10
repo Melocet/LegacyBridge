@@ -191,7 +191,8 @@ final class Remap {
                 default:
             }
         }
-        if (cp < 29) {   // 1.2 blocks
+        if (cp == 28 && (id == 5 || id == 24)) meta = 0;                      // 1.2.1-1.2.3: one kind of planks and sandstone
+        if (cp < 28) {   // 1.2 blocks
             switch (id) {
                 case 5: case 24: meta = 0; break;                             // wood planks, sandstone kinds
                 case 6: if ((meta & 3) == 3) meta &= 8; break;                // jungle sapling
@@ -211,7 +212,7 @@ final class Remap {
         int id = r >>> 16, damage = r & 0xFFFF;
         if (id > 0 && id < 256) {
             if (id == 131 && cp < 39) return 69 << 16;                       // tripwire hook -> lever
-            if (id == 123 && cp < 29) return 89 << 16;                       // redstone lamp -> glowstone
+            if (id == 123 && cp < 28) return 89 << 16;                       // redstone lamp -> glowstone
             int b = blockOld(id << 4 | (damage & 15), cp);
             if (b >> 4 == 0) return 1 << 16;                                  // no block item left: stone
             return (b >> 4) << 16 | (b & 15);
@@ -239,7 +240,7 @@ final class Remap {
                 default:
             }
         }
-        if (cp < 29) {   // 1.2 items
+        if (cp < 28) {   // 1.2 items
             switch (id) {
                 case 384: id = 374; damage = 0; break;                        // bottle o' enchanting -> glass bottle
                 case 385: id = 263; damage = 0; break;                        // fire charge -> coal
