@@ -345,21 +345,39 @@ final class Translator {
             case 0x2C: return pk(0x47).int32(b.readVarInt()).byt(b.readByte()).int32(b.readInt()).int32(b.readInt()).int32(b.readInt()).done();
             case 0x2D: { int wid = b.readUByte(), type = b.readUByte(); String title = cut(Chat.toLegacy(b.readString()), 32); int slots = b.readUByte(); boolean use = b.readBool();
                 if (type == 11 && six) return pk(0x64).byt(wid).byt(type).str16(title).byt(slots).bool(use).int32(b.readInt()).done();
-                if (type == 11) { b.readInt(); up.send(0x0D, new Buf.Out().byt(wid).done()); return null; }   // horse inventory: tell the server it's closed
-                if (four) {   // 1.4: no title flag, window types 0-8 only
-                    if (type == 10) { type = 3; if (!use) title = "container.dispenser"; }   // dropper -> dispenser, same slots
-                    if (type > 8) { up.send(0x0D, new Buf.Out().byt(wid).done()); return null; }   // hopper and newer
-                    return pk(0x64).byt(wid).byt(type).str16(title).byt(slots).done();
-                }
-                return pk(0x64).byt(wid).byt(type).str16(title).byt(slots).bool(use).done(); }
-            case 0x2E: return pk(0x65).byt(b.readUByte()).done();
+                if (type == 11) b.readInt();
+                // Wait for the items: only then is it clear whether the client can show this window as it is.
+                pendingOpen.put(wid, new Opening(type, title, slots, use));
+                chestified.remove(wid);
+                return null; }
+            case 0x2E: { int wid = b.readUByte(); pendingOpen.remove(wid); chestified.remove(wid); openWindows.remove(wid); return pk(0x65).byt(wid).done(); }
             case 0x2F: { int wid = b.readByte(), sl = b.readShort(); Buf.Out it = new Buf.Out(); slot(b, it); byte[] item = it.done();
                 if (wid == 0 && sl >= 0 && sl < 45) inv[sl] = item;
+                if (pendingOpen.containsKey(wid)) return null;   // the window's items follow
+                Chestified cw = chestified.get(wid);
+                if (cw != null && sl >= 0) {
+                    int c = cw.toChest(sl);
+                    if (c < 0 || c >= cw.items.length) return null;
+                    cw.items[c] = item;
+                    return pk(0x67).byt(wid).shrt(c).bytes(item).done();
+                }
                 return pk(0x67).byt(wid).shrt(sl).bytes(item).done(); }
-            case 0x30: { int wid = b.readUByte(); int n = b.readShort(); Buf.Out o = pk(0x68).byt(wid).shrt(n);
-                for (int i = 0; i < n; i++) { Buf.Out it = new Buf.Out(); slot(b, it); byte[] item = it.done(); if (wid == 0 && i < 45) inv[i] = item; o.bytes(item); }
+            case 0x30: { int wid = b.readUByte(); int n = b.readShort();
+                byte[][] items = new byte[n][];
+                for (int i = 0; i < n; i++) { Buf.Out it = new Buf.Out(); slot(b, it); items[i] = it.done(); if (wid == 0 && i < 45) inv[i] = items[i]; }
+                if (wid != 0) {
+                    Opening op = pendingOpen.remove(wid);
+                    if (op != null) openWindow(wid, op, n - 36);
+                    else if (!chestified.containsKey(wid) && !openWindows.contains(wid)) openWindow(wid, null, n - 36);   // a window Via couldn't name
+                    Chestified cw = chestified.get(wid);
+                    if (cw != null) return cw.fill(wid, items);
+                    if (!openWindows.contains(wid)) return null;
+                }
+                Buf.Out o = pk(0x68).byt(wid).shrt(n);
+                for (byte[] item : items) o.bytes(item);
                 return o.done(); }
-            case 0x31: return pk(0x69).byt(b.readUByte()).shrt(b.readShort()).shrt(b.readShort()).done();
+            case 0x31: if (chestified.containsKey(b.data[b.pos] & 0xFF)) return null;   // furnace bars etc. of a window shown as a chest
+                return pk(0x69).byt(b.readUByte()).shrt(b.readShort()).shrt(b.readShort()).done();
             case 0x32: return pk(0x6A).byt(b.readUByte()).shrt(b.readShort()).bool(b.readBool()).done();
             case 0x33: { Buf.Out o = pk(0x82).int32(b.readInt()).shrt(b.readShort()).int32(b.readInt());
                 for (int i = 0; i < 4; i++) o.str16(cut(b.readString(), 15));
@@ -818,9 +836,16 @@ final class Translator {
                 case 0x1B -> { if (cp == 22) { Buf.readFully(in, 18); break; }        // 1.0's unused position packet
                     if (!six) throw new IOException("0x1b from a 1.5 client");
                     up.send(0x0C, new Buf.Out().flt(in.readFloat()).flt(in.readFloat()).bool(in.readBoolean()).bool(in.readBoolean()).done()); }
-                case 0x65 -> up.send(0x0D, new Buf.Out().byt(in.readByte()).done());
-                case 0x66 -> { Buf.Out o = new Buf.Out().byt(in.readByte()).shrt(in.readShort()).byt(in.readByte()).shrt(in.readShort()).byt(in.readByte());
-                    clientSlot(in, o); up.send(0x0E, o.done()); }
+                case 0x65 -> { int wid = in.readByte(); chestified.remove(wid & 255); openWindows.remove(wid & 255); up.send(0x0D, new Buf.Out().byt(wid).done()); }
+                case 0x66 -> { int wid = in.readByte(), sl = in.readShort(), btn = in.readByte(), act = in.readShort(), mode = in.readByte();
+                    Buf.Out it = new Buf.Out(); clientSlot(in, it);
+                    Chestified cw = chestified.get(wid & 255);
+                    if (cw != null && sl >= 0) {
+                        int server = cw.toServer(sl);
+                        if (server < 0) { cw.refresh(wid); break; }   // a filler or the info item: put everything back
+                        sl = server;
+                    }
+                    up.send(0x0E, new Buf.Out().byt(wid).shrt(sl).byt(btn).shrt(act).byt(mode).bytes(it.done()).done()); }
                 case 0x6A -> up.send(0x0F, new Buf.Out().byt(in.readByte()).shrt(in.readShort()).bool(in.readBoolean()).done());
                 case 0x6B -> {   // creative slot: old servers sent the slot back, and old clients wait for that (Destroy Item)
                     int slot = in.readShort(); Buf.Out it = new Buf.Out(); clientSlot(in, it); byte[] item = it.done();
@@ -922,6 +947,114 @@ final class Translator {
         float f = Math.abs(fwd) < 0.003 ? 0f : fwd > 0 ? 0.98f : -0.98f;
         float sd = Math.abs(side) < 0.003 ? 0f : side > 0 ? 0.98f : -0.98f;
         up.send(0x0C, new Buf.Out().flt(sd).flt(f).bool(false).bool(sneaking).done());
+    }
+
+    /** A window the server opened; shown when its items arrive. */
+    private record Opening(int type, String title, int slots, boolean use) {}
+
+    /**
+     * A window old clients can't show (a newer block, or one with more slots than their version
+     * has), shown as a chest: the block's slots first, then empty slots with an info item in the
+     * last one, then the player's inventory.
+     */
+    private final class Chestified {
+        final int container, rows;
+        final byte[] info;
+        final byte[][] items;
+
+        Chestified(int container, byte[] info) {
+            this.container = container;
+            this.rows = container / 9 + 1;
+            this.info = info;
+            this.items = new byte[rows * 9 + 36][];
+        }
+
+        int toChest(int server) { return server < container ? server : server - container + rows * 9; }
+
+        int toServer(int chest) {
+            if (chest < container) return chest;
+            if (chest < rows * 9) return -1;
+            return chest - rows * 9 + container;
+        }
+
+        byte[] fill(int wid, byte[][] server) {
+            java.util.Arrays.fill(items, new byte[]{-1, -1});
+            for (int i = 0; i < server.length; i++) { int c = toChest(i); if (c >= 0 && c < items.length) items[c] = server[i]; }
+            items[rows * 9 - 1] = info;
+            Buf.Out o = pk(0x68).byt(wid).shrt(items.length);
+            for (byte[] item : items) o.bytes(item);
+            return o.done();
+        }
+
+        void refresh(int wid) throws IOException {
+            Buf.Out o = pk(0x68).byt(wid).shrt(items.length);
+            for (byte[] item : items) o.bytes(item == null ? new byte[]{-1, -1} : item);
+            client.send(o.done());
+            client.send(pk(0x67).byt(-1).shrt(-1).shrt(-1).done());   // empty the cursor
+        }
+    }
+
+    private final Map<Integer, Opening> pendingOpen = new ConcurrentHashMap<>();
+    private final Map<Integer, Chestified> chestified = new ConcurrentHashMap<>();
+    private final java.util.Set<Integer> openWindows = ConcurrentHashMap.newKeySet();
+
+    /** Container slots each old window type has; -1 when this client has no such window. */
+    private int slotsOf(int type) {
+        return switch (type) {
+            case 1 -> 10; case 2 -> 3; case 3 -> 9; case 4 -> 1; case 5 -> 4; case 6 -> 3; case 7 -> 1; case 8 -> 3;
+            case 9 -> four ? -1 : 5; case 10 -> four ? 9 : 9; case 11 -> six ? -2 : -1;
+            default -> -1;
+        };
+    }
+
+    /** Opens window {@code wid} on the client as the server meant it, or as a chest when it can't show that. */
+    private void openWindow(int wid, Opening op, int container) throws IOException {
+        if (container < 0) container = 0;
+        if (op != null) {
+            int want = op.type() == 0 ? (container % 9 == 0 && container >= 9 && container <= 54 ? container : -1) : slotsOf(op.type());
+            if (want == container || want == -2) {
+                int type = op.type(); String title = op.title();
+                if (four && type == 10) { type = 3; if (!op.use()) title = "container.dispenser"; }   // dropper -> dispenser, same slots
+                Buf.Out o = pk(0x64).byt(wid).byt(type).str16(title).byt(container);
+                if (!four) o.bool(op.use());
+                client.send(o.done());
+                openWindows.add(wid);
+                return;
+            }
+            if (container % 9 == 0 && container >= 9 && container <= 54 && op.type() != 10 && op.type() != 11) {   // e.g. a shulker box: a plain chest
+                Buf.Out o = pk(0x64).byt(wid).byt(0).str16(op.title()).byt(container);
+                if (!four) o.bool(true);
+                client.send(o.done());
+                openWindows.add(wid);
+                return;
+            }
+        }
+        if (container == 0 || container > 53) { up.send(0x0D, new Buf.Out().byt(wid).done()); return; }   // nothing to show
+        String title = op != null ? op.title() : container == 2 ? "Stonecutter" : container == 4 ? "Smithing Table / Loom" : "Workstation";
+        Chestified cw = new Chestified(container, infoItem(op, container));
+        chestified.put(wid, cw);
+        Buf.Out o = pk(0x64).byt(wid).byt(0).str16(cut(title, 32)).byt(cw.rows * 9);
+        if (!four) o.bool(true);
+        client.send(o.done());
+    }
+
+    /** A paper that tells what the chest's slots are, in the client's slot format. */
+    private byte[] infoItem(Opening op, int container) {
+        List<String> lore = new ArrayList<>();
+        lore.add("\u00a77Your Minecraft version has no");
+        lore.add("\u00a77screen for this, so it shows");
+        lore.add("\u00a77as a chest. Slots, in order:");
+        String t = op == null ? "" : Chat.strip(op.title()).toLowerCase(java.util.Locale.ROOT);
+        if (op != null && op.type() == 11) { lore.add("\u00a7f1: saddle, 2: armor"); lore.add("\u00a7frest: the horse's chest"); }
+        else if (t.contains("crafter") || (op != null && op.type() == 10 && container == 10)) { lore.add("\u00a7f1-9: crafting grid"); lore.add("\u00a7f10: result"); }
+        else if (op != null && op.type() == 9) lore.add("\u00a7f1-5: hopper");
+        else if (op == null && container == 4) { lore.add("\u00a7fSmithing: 1 template, 2 item,"); lore.add("\u00a7f3 material, 4 result"); lore.add("\u00a7fLoom: 1 banner, 2 dye,"); lore.add("\u00a7f3 pattern, 4 result"); lore.add("\u00a7c(the pattern can't be picked)"); }
+        else if (op == null && container == 2) { lore.add("\u00a7f1: input, 2: result"); lore.add("\u00a7c(the recipe can't be picked)"); }
+        else lore.add("\u00a7f1-" + container + ": the block's slots");
+        lore.add("\u00a77This paper and the empty");
+        lore.add("\u00a77slots next to it do nothing.");
+        byte[] nbt = Nbt.named("\u00a7eWhat goes where", lore);
+        return new Buf.Out().shrt(339).byt(1).shrt(0).shrt(nbt.length).bytes(nbt).done();
     }
 
     private void moved(int eid, byte dx, byte dy, byte dz) {
