@@ -27,7 +27,7 @@ public class TestClient152 {
     static final List<String> chat = new ArrayList<>();
     static int dimension;
     static double px, py, pz;
-    static boolean spawned, placed, opened, closed, cleared; static int drops; static long openedAt; static int lastClick; static int rideTicks; static long lastRide;
+    static boolean spawned, placed, opened, closed, cleared; static int drops; static long openedAt; static int lastClick; static int rideTicks, teleports; static long lastRide; static boolean movedAfter;
     static long chatAt;
     static final java.util.Set<Integer> maps = new java.util.HashSet<>(); static int mapPackets;
     static int openWid = -1, action = 0, mobEid = 0, hits = 0; static long hitAt;
@@ -135,6 +135,11 @@ public class TestClient152 {
                     rideTicks++; lastRide = System.currentTimeMillis();
                     if (rideTicks == 40) { out.writeByte(0x13); out.writeInt(0); out.writeByte(1); out.flush(); System.out.println("SNEAK"); }
                 }
+                // MOVEAFTER=1: 2 s after getting off, step one block east
+                if (System.getenv("MOVEAFTER") != null && rideTicks >= 40 && !movedAfter && System.currentTimeMillis() - lastRide > 2000) {
+                    px += 1; out.writeByte(0x0B); out.writeDouble(px); out.writeDouble(py); out.writeDouble(py + 1.62); out.writeDouble(pz); out.writeBoolean(true); out.flush();
+                    movedAfter = true; System.out.println("MOVED to " + px + " " + py + " " + pz + " (answered " + teleports + " teleports)");
+                }
                 // CHEST=x,y,z: right-click that block 3 s after joining (CLICKS then picks slots in the window it opens)
                 if (chatted && !opened && System.getenv("CHEST") != null && System.currentTimeMillis() - chatAt > 3000) {
                     String[] c = System.getenv("CHEST").split(",");
@@ -171,7 +176,7 @@ public class TestClient152 {
             case 0x06 -> skip(12);
             case 0x08 -> { float hp = six() ? in.readFloat() : in.readShort(); skip(six() ? 6 : 6); if (hp <= 0) { System.out.println("DEAD, respawning"); out.writeByte(0xCD); out.writeByte(1); out.flush(); } }
             case 0x09 -> { cols.clear(); if (proto < 29) { dimension = in.readByte(); skip(12); if (proto == 23) str(in); } else { dimension = in.readInt(); skip(4); str(in); } System.out.println("RESPAWN " + dimension); }
-            case 0x0D -> { px = in.readDouble(); double eye = in.readDouble(); py = in.readDouble(); pz = in.readDouble(); if (py < 0) problems.add("teleported to y=" + Math.round(py) + " (old clients see only 0-255)"); float yaw = in.readFloat(), pitch = in.readFloat(); in.readBoolean();
+            case 0x0D -> { px = in.readDouble(); double eye = in.readDouble(); py = in.readDouble(); pz = in.readDouble(); if (py < 0) problems.add("teleported to y=" + Math.round(py) + " (old clients see only 0-255)"); float yaw = in.readFloat(), pitch = in.readFloat(); boolean tg = in.readBoolean(); if (System.getenv("ECHO") != null) { out.writeByte(0x0D); out.writeDouble(px); out.writeDouble(py); out.writeDouble(eye); out.writeDouble(pz); out.writeFloat(yaw); out.writeFloat(pitch); out.writeBoolean(tg); out.flush(); teleports++; }
                 if (Math.abs(eye - py - 1.62) > 0.01) problems.add("0x0D stance/y mismatch");
                 out.writeByte(0x0D); out.writeDouble(px); out.writeDouble(py); out.writeDouble(py + 1.62); out.writeDouble(pz); out.writeFloat(yaw); out.writeFloat(pitch); out.writeBoolean(true); out.flush();
                 spawned = true; }

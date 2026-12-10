@@ -171,7 +171,13 @@ final class Translator {
             case 0x08: { double x = b.readDouble(), eye = b.readDouble(), z = b.readDouble(); float yaw = b.readFloat(), pitch = b.readFloat(); boolean og = b.readBool();
                 // Riding: old clients seat the player on the vehicle themselves. Modern servers move a
                 // rider with a teleport every tick the vehicle moves, which would yank the camera back.
-                if (vehicle >= 0) { lastX = x; lastEye = eye; lastZ = z; return null; }
+                // The teleport still has to be answered like the client would (Via waits for each one in
+                // order and holds every later move until then), so answer it here.
+                if (vehicle >= 0) {
+                    lastX = x; lastEye = eye; lastZ = z;
+                    up.send(0x06, new Buf.Out().dbl(x).dbl(eye - 1.62).dbl(eye).dbl(z).flt(yaw).flt(pitch).bool(og).done());
+                    return null;
+                }
                 dbg(String.format("server teleport -> %.2f %.2f %.2f", x, eye - 1.62, z));
                 if (eye - 1.62 < 0 && !warnedLow) {
                     warnedLow = true;
