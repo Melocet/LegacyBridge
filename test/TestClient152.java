@@ -224,7 +224,7 @@ public class TestClient152 {
                     if (!cols.contains((long) (bx >> 4) << 32 | ((bz >> 4) & 0xFFFFFFFFL))) problems.add("cuboid for an unloaded column"); if (dd.length != sx * sy * sz * 5 / 2) problems.add("cuboid size " + dd.length); if (by + sy > 128) problems.add("cuboid above 128");
                     for (int q = 0; q < sx * sy * sz && q < dd.length; q++) if ((dd[q] & 0xFF) > maxBlock()) { problems.add("chunk block " + (dd[q] & 0xFF)); break; } break; }
                 int ccx = in.readInt(), ccz = in.readInt(); boolean g = in.readBoolean(); int p = in.readUnsignedShort(), ad = in.readUnsignedShort(); int zl = in.readInt(); if ((proto == 29 || proto == 28)) { in.readInt(); if (!cols.contains((long) ccx << 32 | (ccz & 0xFFFFFFFFL)) && !(g && p == 0)) problems.add("chunk for an unloaded column"); if (g && p == 0) problems.add("1.2.5 unload by 0x33"); } byte[] z = bytes(zl);
-                if (four() && ad != 0) problems.add("add mask for 1.4"); checkChunk(inflate(z), new int[][]{{p, ad}}, fourOld() || dimension == 0, g); }
+                if (four() && ad != 0) problems.add("add mask for 1.4"); checkChunk(inflate(z), new int[][]{{p, ad, ccx, ccz}}, fourOld() || dimension == 0, g); }
             case 0x34 -> { if (proto < 28) { in.readInt(); in.readInt(); int n = in.readUnsignedShort(); for (int q = 0; q < n; q++) if ((in.readUnsignedShort() & 255) >= 128) problems.add("0x34 above 128"); for (int q = 0; q < n; q++) checkBlock(in.readUnsignedByte()); skip(n); break; }
                 int cx = in.readInt(), cz = in.readInt(); int n = in.readUnsignedShort(); int len = in.readInt(); if (len != n * 4) problems.add("0x34 len");
                 for (int i = 0; i < n; i++) { int pos = in.readUnsignedShort(); int b = in.readUnsignedShort(); checkBlock(b >> 4);
@@ -234,7 +234,7 @@ public class TestClient152 {
             case 0x36 -> { if (proto <= 29) skip(12); else { int x = in.readInt(), y = in.readShort(), z = in.readInt(), b1 = in.readByte(), b2 = in.readByte(), bid = in.readShort(); if (System.getenv("CHEST") != null) System.out.println("BLOCK ACTION " + x + "," + y + "," + z + " " + b1 + "/" + b2 + " block " + bid); } }
             case 0x37 -> { if (proto <= 29) problems.add("0x37 sent to " + proto); skip(17); }
             case 0x38 -> { if (proto <= 29) throw new IOException("0x38 sent to " + proto); int n = in.readShort(); int len = in.readInt(); boolean sky = fourOld() || in.readBoolean(); byte[] z = bytes(len);
-                int[][] m = new int[n][2]; for (int i = 0; i < n; i++) { in.readInt(); in.readInt(); m[i][0] = in.readUnsignedShort(); m[i][1] = in.readUnsignedShort(); }
+                int[][] m = new int[n][4]; for (int i = 0; i < n; i++) { m[i][2] = in.readInt(); m[i][3] = in.readInt(); m[i][0] = in.readUnsignedShort(); m[i][1] = in.readUnsignedShort(); }
                 checkChunk(inflate(z), m, sky, true); }
             case 0x3C -> { skip(28); int n = in.readInt(); skip(3 * n + (proto <= 29 ? 0 : 12)); }
             case 0x3D -> skip(old() ? 17 : 18);
@@ -287,6 +287,14 @@ public class TestClient152 {
             if (off + size > d.length) { problems.add("chunk data too short " + d.length + " need " + (off + size) + " n=" + n + " ad=" + ad + " sky=" + sky + " g=" + groundUp); return; }
             for (int i = 0; i < n * 4096; i++) if (ad == 0 && (d[off + i] & 0xFF) > maxBlock()) { problems.add("chunk block " + (d[off + i] & 0xFF)); break; }
             if (groundUp) for (int i = off + size - 256; i < off + size; i++) if ((d[i] & 0xFF) > 22) { problems.add("biome " + (d[i] & 0xFF)); break; }
+            // PEEK=x,y,z;x,y,z: print those blocks when their column arrives
+            if (System.getenv("PEEK") != null && m.length >= 4) for (String q : System.getenv("PEEK").split(";")) {
+                String[] c = q.split(","); int x = Integer.parseInt(c[0]), y = Integer.parseInt(c[1]), z = Integer.parseInt(c[2]);
+                if (x >> 4 != m[2] || z >> 4 != m[3] || (m[0] & (1 << (y >> 4))) == 0) continue;
+                int k = Integer.bitCount(m[0] & ((1 << (y >> 4)) - 1)), idx = (y & 15) << 8 | (z & 15) << 4 | (x & 15);
+                int bid = d[off + k * 4096 + idx] & 0xFF, mv = d[off + n * 4096 + k * 2048 + (idx >> 1)]; mv = (idx & 1) == 0 ? mv & 15 : mv >> 4 & 15;
+                System.out.println("PEEK " + q + " = " + bid + ":" + mv);
+            }
             off += size;
         }
         if (off != d.length) problems.add("chunk data size " + d.length + " != " + off);

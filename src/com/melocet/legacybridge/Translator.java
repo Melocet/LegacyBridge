@@ -299,7 +299,7 @@ final class Translator {
                 for (int i = 0; i < n; i++) {
                     int pos = b.readUShort(), blk = b.readUShort();
                     if (System.currentTimeMillis() - lastDig < 5000) dbg("multi update " + (cx * 16 + (pos >> 12)) + "," + (pos & 255) + "," + (cz * 16 + (pos >> 8 & 15)) + " -> " + (blk >> 4) + ":" + (blk & 15));
-                    int rb = blk(blk >> 4, blk & 15);
+                    int rb = carpet(blk >> 4, blk(blk >> 4, blk & 15), cx * 16 + (pos >> 12), pos & 255, cz * 16 + (pos >> 8 & 15));
                     known(cx * 16 + (pos >> 12), pos & 255, cz * 16 + (pos >> 8 & 15), rb);
                     o.shrt(pos).shrt(rb);
                 }
@@ -307,7 +307,7 @@ final class Translator {
             }
             case 0x23: { int x = b.readInt(); int y = b.readUByte(); int z = b.readInt(); int blk = b.readVarInt(); int meta = b.readUByte();
                 if (System.currentTimeMillis() - lastDig < 5000) dbg("block update " + x + "," + y + "," + z + " -> " + blk + ":" + meta);
-                int r = blk(blk, meta);
+                int r = carpet(blk, blk(blk, meta), x, y, z);
                 known(x, y, z, r);
                 placeSound(x, y, z, r >> 4);
                 return pk(0x35).int32(x).byt(y).int32(z).shrt(r >> 4).byt(r & 15).done(); }
@@ -444,6 +444,33 @@ final class Translator {
     }
 
     /** What the 1.5.2 client was last told is at a spot (chunk data + later updates), id << 4 | meta, or -1. */
+    /** A closed bottom trapdoor: 3/16 high and solid on 1.4/1.5, unlike the pressure plate a carpet usually becomes. */
+    private static final int HANGING_CARPET = 96 << 4;
+
+    /**
+     * Clients before 1.6 have no carpet and get a pressure plate, which has no collision. On a floor
+     * that's fine (they stand on the floor, 1/16 lower), but a carpet over a button, torch or air
+     * holds a modern player up while the old client falls through and the server keeps pulling it
+     * back. Such a carpet becomes a trapdoor.
+     */
+    private int carpet(int serverId, int r, int x, int y, int z) {
+        if (serverId != 171 || six || y <= 0) return r;
+        int below = blockAt(x, y - 1, z);
+        return below < 0 || floor(below) ? r : HANGING_CARPET;
+    }
+
+    /** Whether an old-client block (id << 4 | meta) is solid right up to its top, so a carpet on it is a floor. */
+    private static boolean floor(int block) {
+        int id = block >> 4, meta = block & 15;
+        return switch (id) {
+            case 0, 6, 8, 9, 10, 11, 26, 27, 28, 30, 31, 32, 37, 38, 39, 40, 50, 51, 55, 59, 60, 63, 64, 65, 66, 68, 69, 70,
+                 71, 72, 75, 76, 77, 78, 83, 88, 90, 92, 93, 94, 96, 104, 105, 106, 111, 115, 117, 119, 122, 127, 131, 132,
+                 140, 141, 142, 143, 144, 145, 147, 148, 149, 150, 151, 157 -> false;
+            case 44, 126 -> (meta & 8) != 0;                                   // a top slab is a floor, a bottom one isn't
+            default -> true;
+        };
+    }
+
     private int blockAt(int x, int y, int z) {
         byte[][] col = columns.get(colKey(x >> 4, z >> 4));
         if (col == null || y < 0 || y > 255) return -1;
@@ -697,9 +724,9 @@ final class Translator {
         int end = biomes + (groundUp ? 256 : 0);
         if (end > d.length) end = d.length;
         byte[] col = java.util.Arrays.copyOfRange(d, start, end);
-        int sec = 0, addSec = 0;
+        int sec = 0, addSec = 0, prevBase = -1, prevMeta = -1;
         for (int s = 0; s < 16; s++) {
-            if ((primary & (1 << s)) == 0) continue;
+            if ((primary & (1 << s)) == 0) { prevBase = -1; continue; }
             int addBase = -1;
             if ((add & (1 << s)) != 0) { addBase = (adds - start) + addSec * 2048; addSec++; }
             int idBase = sec * 4096, metaBase = (metas - start) + sec * 2048;
@@ -709,10 +736,18 @@ final class Translator {
                 int meta = nibble(col, metaBase, i);
                 if (id < 95 && id != 3 && id != 5 && id != 6 && id != 12 && id != 38 && !(four && (id == 23 || id == 43 || id == 44)) && !(cp < 47 && Remap.touchedOld(id))) continue;   // fast path: most blocks unchanged
                 int r = blk(id, meta);
+                if (id == 171 && !six) {   // carpet: a solid trapdoor when nothing under it holds the player up
+                    int below;
+                    if (i >= 256) below = (col[idBase + i - 256] & 0xFF) << 4 | nibble(col, metaBase, i - 256);
+                    else if (prevBase >= 0) below = (col[prevBase + 3840 + i] & 0xFF) << 4 | nibble(col, prevMeta, 3840 + i);
+                    else below = 0;
+                    if (!floor(below)) r = HANGING_CARPET;
+                }
                 col[idBase + i] = (byte) (r >> 4);
                 if (addBase >= 0) setNibble(col, addBase, i, 0);
                 setNibble(col, metaBase, i, r & 15);
             }
+            prevBase = idBase; prevMeta = metaBase;
             sec++;
         }
         if (groundUp) for (int i = biomes - start; i < col.length; i++) col[i] = (byte) Remap.biome(col[i]);
