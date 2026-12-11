@@ -301,7 +301,10 @@ final class Session implements Runnable {
         // tell SplitNet who is coming, then join the proxy as a 1.7.2 client
         Files.createDirectories(bridge.pendingDir);
         var tmp = bridge.pendingDir.resolve(name.toLowerCase() + ".tmp");
-        Files.write(tmp, List.of(uuid.toString(), ip, String.valueOf(System.currentTimeMillis() + 20_000), skinValue, skinSig), StandardCharsets.UTF_8);
+        // line 6/7: the client's real version and protocol, for SplitNet's join log
+        String version = SUPPORTED.getOrDefault(protocol, "pre-1.7");
+        Files.write(tmp, List.of(uuid.toString(), ip, String.valueOf(System.currentTimeMillis() + 20_000), skinValue, skinSig,
+                version, String.valueOf(protocol)), StandardCharsets.UTF_8);
         Files.move(tmp, bridge.pendingDir.resolve(name.toLowerCase() + ".txt"), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
 
         up = new Upstream(bridge.upstreamHost, bridge.upstreamPort);
