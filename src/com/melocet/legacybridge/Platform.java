@@ -14,4 +14,11 @@ public interface Platform {
 
     /** Whether the server itself checks players with Mojang. */
     boolean onlineMode();
+
+    /**
+     * The server's collision boxes at a block near an old player, relative to the block ({minX, minY, minZ,
+     * maxX, maxY, maxZ} each; empty when nothing is solid there), or null when this platform can't tell.
+     * Called from the bridge's threads.
+     */
+    default double[][] serverBoxes(String player, int x, int y, int z) { return null; }
 }

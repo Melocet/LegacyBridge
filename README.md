@@ -155,6 +155,10 @@ PROTO=78 java test/TestClient152.java <host> <port> <name> <seconds>
 java test/LoginProbe.java <host> <port> <name> 'localhost\0LegacyBridge\0deadbeef'
 ```
 
+## Metrics
+
+On Paper, LegacyBridge sends anonymous usage numbers (server count, versions) to [bStats](https://bstats.org). Turn it off for every plugin with `enabled: false` in `plugins/bStats/config.yml`.
+
 ## Credits
 
 The protocol notes in `spec/` were worked out from the source of [ViaLegacy](https://github.com/ViaVersion/ViaLegacy) (GPL-3.0), which translates the same old protocols in the other direction.

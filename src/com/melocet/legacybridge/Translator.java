@@ -115,6 +115,25 @@ final class Translator {
 
     private static Buf.Out pk(int id) { return new Buf.Out().byt(id); }
 
+    /** Where the server opened a sign editor (1.6.2+), until the client sends the sign back. */
+    private int[] signEdit;
+    private boolean closeSign;
+    private long signEditAt;
+
+    /**
+     * The sign under an open editor was taken away. Modern clients close the editor then (servers use
+     * that: a mod check opens a sign only one player sees and removes it), 1.6 doesn't and keeps it on
+     * screen. A close window does it: the editor closes and sends its lines, like a modern client.
+     */
+    private boolean signGone(int x, int y, int z, int block) {
+        if (signEdit != null && System.currentTimeMillis() - signEditAt > 30000) signEdit = null;   // long done, or never answered
+        if (signEdit == null || signEdit[0] != x || signEdit[1] != y || signEdit[2] != z) return false;
+        int id = block >> 4;
+        if (id == 63 || id == 68) return false;
+        signEdit = null;
+        return true;
+    }
+
     private int blk(int id, int meta) {
         int r = Remap.block(id, meta, six);
         if (four) r = Remap.block14(r, proto);
@@ -302,7 +321,9 @@ final class Translator {
                     int rb = carpet(blk >> 4, blk(blk >> 4, blk & 15), cx * 16 + (pos >> 12), pos & 255, cz * 16 + (pos >> 8 & 15));
                     known(cx * 16 + (pos >> 12), pos & 255, cz * 16 + (pos >> 8 & 15), rb);
                     o.shrt(pos).shrt(rb);
+                    if (signGone(cx * 16 + (pos >> 12), pos & 255, cz * 16 + (pos >> 8 & 15), rb)) closeSign = true;
                 }
+                if (closeSign) { closeSign = false; client.send(o.done()); client.send(pk(0x65).byt(0).done()); return null; }
                 return o.done();
             }
             case 0x23: { int x = b.readInt(); int y = b.readUByte(); int z = b.readInt(); int blk = b.readVarInt(); int meta = b.readUByte();
@@ -310,7 +331,10 @@ final class Translator {
                 int r = carpet(blk, blk(blk, meta), x, y, z);
                 known(x, y, z, r);
                 placeSound(x, y, z, r >> 4);
-                return pk(0x35).int32(x).byt(y).int32(z).shrt(r >> 4).byt(r & 15).done(); }
+                byte[] change = pk(0x35).int32(x).byt(y).int32(z).shrt(r >> 4).byt(r & 15).done();
+                if (!signGone(x, y, z, r)) return change;
+                client.send(change);
+                return pk(0x65).byt(0).done(); }
             case 0x24: { int x = b.readInt(); int y = b.readShort(); int z = b.readInt(); int b1 = b.readUByte(), b2 = b.readUByte(); int blk = b.readVarInt();
                 return pk(0x36).int32(x).shrt(y).int32(z).byt(b1).byt(b2).shrt(blk(blk, 0) >> 4).done(); }
             case 0x25: return pk(0x37).int32(b.readVarInt()).int32(b.readInt()).int32(b.readInt()).int32(b.readInt()).byt(b.readByte()).done();
@@ -343,21 +367,24 @@ final class Translator {
                 if (reason == 7) { rainLevel = v; return rainUpdate(); }
                 return reason >= 7 ? null : pk(0x46).byt(reason).byt((int) v).done(); }
             case 0x2C: return pk(0x47).int32(b.readVarInt()).byt(b.readByte()).int32(b.readInt()).int32(b.readInt()).int32(b.readInt()).done();
-            case 0x2D: { int wid = b.readUByte(), type = b.readUByte(); String title = cut(Chat.toLegacy(b.readString()), 32); int slots = b.readUByte(); boolean use = b.readBool();
+            case 0x2D: { int wid = b.readUByte(), type = b.readUByte(); String rawTitle = b.readString(); String title = cut(Chat.entityKey(Chat.toLegacy(rawTitle)), 32); int slots = b.readUByte(); boolean use = b.readBool();
                 if (type == 11 && six) return pk(0x64).byt(wid).byt(type).str16(title).byt(slots).bool(use).int32(b.readInt()).done();
                 if (type == 11) b.readInt();
                 // Wait for the items: only then is it clear whether the client can show this window as it is.
                 pendingOpen.put(wid, new Opening(type, title, slots, use));
                 chestified.remove(wid);
                 return null; }
-            case 0x2E: { int wid = b.readUByte(); pendingOpen.remove(wid); chestified.remove(wid); openWindows.remove(wid); return pk(0x65).byt(wid).done(); }
+            case 0x2E: { int wid = b.readUByte(); pendingOpen.remove(wid); chestified.remove(wid); openWindows.remove(wid); enchanting.remove(wid); return pk(0x65).byt(wid).done(); }
             case 0x2F: { int wid = b.readByte(), sl = b.readShort(); Buf.Out it = new Buf.Out(); slot(b, it); byte[] item = it.done();
                 if (wid == 0 && sl >= 0 && sl < 45) inv[sl] = item;
                 if (pendingOpen.containsKey(wid)) return null;   // the window's items follow
+                // the lapis slot's count after an enchant: Via passes it on as slot 1, the inventory's first slot
+                if (sl == 1 && enchanting.contains(wid) && System.currentTimeMillis() - enchantedAt < 1500) return null;
                 Chestified cw = chestified.get(wid);
                 if (cw != null && sl >= 0) {
                     int c = cw.toChest(sl);
                     if (c < 0 || c >= cw.items.length) return null;
+                    cw.slotChanged(sl, item);
                     cw.items[c] = item;
                     return pk(0x67).byt(wid).shrt(c).bytes(item).done();
                 }
@@ -368,6 +395,7 @@ final class Translator {
                 if (wid != 0) {
                     Opening op = pendingOpen.remove(wid);
                     if (op != null) openWindow(wid, op, n - 36);
+                    if (op != null && op.type() == 4) { enchanting.add(wid); autoLapis(wid, items); }
                     else if (!chestified.containsKey(wid) && !openWindows.contains(wid)) openWindow(wid, null, n - 36);   // a window Via couldn't name
                     Chestified cw = chestified.get(wid);
                     if (cw != null) return cw.fill(wid, items);
@@ -389,13 +417,17 @@ final class Translator {
                     return len > 255 || (len > 0 && d[0] == 2) ? null : pk(0x83).shrt(358).shrt(map).byt(len).bytes(d).done();
                 return pk(0x83).shrt(358).shrt(map).shrt(len).bytes(d).done(); }
             case 0x35: { int x = b.readInt(); int y = b.readShort(); int z = b.readInt(); int action = b.readUByte(); int len = b.readShort();
+                
                 if (action == 5 || action > 4) return null;
                 byte[] tag = len > 0 ? b.readBytes(len) : null;
                 if (tag != null && action == 4) { tag = Nbt.fixSkull(tag); if (tag == null) return null; }
                 Buf.Out o = pk(0x84).int32(x).shrt(y).int32(z).byt(action);
                 if (tag == null) o.shrt(-1); else o.shrt(tag.length).bytes(tag);
                 return o.done(); }
-            case 0x36: return sixTwo ? pk(0x85).byt(0).int32(b.readInt()).int32(b.readInt()).int32(b.readInt()).done() : null;   // up to 1.6.1 the client opens it itself
+            case 0x36: { int sx = b.readInt(), sy = b.readInt(), sz = b.readInt();
+                if (!sixTwo) return null;   // up to 1.6.1 the client opens it itself
+                signEdit = new int[]{sx, sy, sz}; signEditAt = System.currentTimeMillis();
+                return pk(0x85).byt(0).int32(sx).int32(sy).int32(sz).done(); }
             case 0x37: return null;                                             // statistics
             case 0x38: return pk(0xC9).str16(cut(b.readString(), 16)).bool(b.readBool()).shrt(b.readShort()).done();
             case 0x39: { int flags = b.readByte(); float fly = b.readFloat(), walk = b.readFloat(); lastFly = fly; lastWalk = walk;
@@ -468,6 +500,90 @@ final class Translator {
             case 44, 126 -> (meta & 8) != 0;                                   // a top slab is a floor, a bottom one isn't
             default -> true;
         };
+    }
+
+    /**
+     * Where the client says the player is, moved out of anything the server has solid there. Old clients
+     * see many newer blocks as something with another shape (or none) and walk into what the server
+     * thinks is solid, which pulls them back on every step. A low thing (up to a step high) is stood on,
+     * anything taller pushes the player out sideways. With the server's own boxes (Paper) this covers every
+     * block; elsewhere only the known cases below.
+     */
+    private double[] fixPosition(double x, double y, double z) {
+        Platform pf = client.bridge.platform;
+        String who = client.name;
+        if (pf.serverBoxes(who, (int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z)) == null) {
+            double lift = carpetLift(x, y, z);
+            double[] out = clampOut(x, y + lift, z);
+            return new double[]{out[0], y + lift, out[1]};
+        }
+        double lift = 0;
+        for (int pass = 0; pass < 2; pass++)
+            for (int by = (int) Math.floor(y - 0.01); by <= (int) Math.floor(y + 1.79); by++)
+                for (int bx = (int) Math.floor(x - 0.3); bx <= (int) Math.floor(x + 0.3); bx++)
+                    for (int bz = (int) Math.floor(z - 0.3); bz <= (int) Math.floor(z + 0.3); bz++) {
+                        double[][] boxes = pf.serverBoxes(who, bx, by, bz);
+                        if (boxes == null) continue;
+                        for (double[] b : boxes) {
+                            double x0 = bx + b[0], y0 = by + b[1], z0 = bz + b[2], x1 = bx + b[3], y1 = by + b[4], z1 = bz + b[5];
+                            if (x + 0.3 <= x0 + 1e-4 || x - 0.3 >= x1 - 1e-4 || z + 0.3 <= z0 + 1e-4 || z - 0.3 >= z1 - 1e-4) continue;
+                            if (y + 1.8 <= y0 + 1e-4 || y >= y1 - 1e-4) continue;
+                            if (y1 - y <= 0.6) { if (pass == 1) lift = Math.max(lift, y1 - y); continue; }   // a step: stand on it
+                            if (pass == 1) continue;
+                            double w = x + 0.3 - x0, e = x1 - (x - 0.3), n = z + 0.3 - z0, s = z1 - (z - 0.3);
+                            double m = Math.min(Math.min(w, e), Math.min(n, s));
+                            if (m > 0.3) continue;                       // deep inside: not a shape mix-up
+                            if (m == w) x -= w + 0.001; else if (m == e) x += e + 0.001; else if (m == n) z -= n + 0.001; else z += s + 0.001;
+                        }
+                    }
+        return new double[]{x, y + lift, z};
+    }
+
+    /**
+     * Where an old client stands lower than the server's block shapes say, the server pulls the player up
+     * on every step. 1.5.2 and older have no carpet (shown as a flat wooden pressure plate, meta 2): a
+     * player on one is 1/16 up. The eye in an end portal frame is wider now (4-12/16 against 5-11/16): a
+     * player on the frame whose box reaches over the modern eye stands on it, at the top of the block. A
+     * campfire comes as fire, which old clients walk through: the server has the player on top, 7/16 up.
+     */
+    private double carpetLift(double x, double y, double z) {
+        int by = (int) Math.floor(y);
+        double over = y - by;
+        if (over < -0.001) return 0;
+        for (double dx = -0.3; dx <= 0.3; dx += 0.6)
+            for (double dz = -0.3; dz <= 0.3; dz += 0.6) {
+                int bx = (int) Math.floor(x + dx), bz = (int) Math.floor(z + dz);
+                int b = blockAt(bx, by, bz);
+                if (!six && over < 0.0625 && b == (72 << 4 | 2)) return 0.0625 - over;
+                if (b >> 4 == 51 && over < 0.4375) return 0.4375 - over;   // a campfire, which Via shows as fire, is 7/16 high
+                // snow layers: the server collides at (layers - 1) / 8, 1.4/1.5 clients not at all below 4 layers
+                if (b >> 4 == 78 && over < (b & 7) / 8.0 - 0.001) return (b & 7) / 8.0 - over;
+                if (b >> 4 == 120 && (b & 4) != 0 && Math.abs(over - 0.8125) < 0.002
+                        && x + 0.3 > bx + 0.25 && x - 0.3 < bx + 0.75 && z + 0.3 > bz + 0.25 && z - 0.3 < bz + 0.75) return 1.0 - over;
+            }
+        return 0;
+    }
+
+    /**
+     * Anvils (and grindstones, which Via shows as anvils): 1.5.2 collides with an anvil using whatever bounds
+     * the last anvil it looked at had, so a player can walk up to 2/16 into one the server says is solid,
+     * and gets pulled back. Report the player outside the anvil's whole block instead. Chains come as iron
+     * bars, thinner than the chain: keep the player out of the chain's middle.
+     */
+    private double[] clampOut(double x, double y, double z) {
+        for (int by = (int) Math.floor(y); by <= (int) Math.floor(y + 1.79); by++)
+            for (int bx = (int) Math.floor(x - 0.3); bx <= (int) Math.floor(x + 0.3); bx++)
+                for (int bz = (int) Math.floor(z - 0.3); bz <= (int) Math.floor(z + 0.3); bz++) {
+                    int id = blockAt(bx, by, bz) >> 4;
+                    if ((id != 145 && id != 101) || y >= by + 0.999) continue;
+                    double lo = id == 145 ? 0 : 6.5 / 16, hi = id == 145 ? 1 : 9.5 / 16;   // iron bars: maybe a chain, 6.5-9.5/16 thick
+                    double w = x + 0.3 - (bx + lo), e = bx + hi - (x - 0.3), n = z + 0.3 - (bz + lo), sth = bz + hi - (z - 0.3);
+                    if (w <= 0 || e <= 0 || n <= 0 || sth <= 0) continue;
+                    double m = Math.min(Math.min(w, e), Math.min(n, sth));
+                    if (m > 0.25) continue;                       // deep inside: not a bounds mix-up, leave it to the server
+                    if (m == w) x -= w + 0.001; else if (m == e) x += e + 0.001; else if (m == n) z -= n + 0.001; else z += sth + 0.001;
+                }
+        return new double[]{x, z};
     }
 
     /** What the 1.5.2 client was last told is at a spot (chunk data + later updates), id << 4 | meta, or -1. */
@@ -807,6 +923,7 @@ final class Translator {
         while (true) {
             DataInputStream in = client.in;
             int id = in.readUnsignedByte();
+            for (var e : chestified.entrySet()) e.getValue().tick(e.getKey());
             switch (id) {
                 case 0x00 -> up.send(0x00, new Buf.Out().int32(in.readInt()).done());
                 case 0x03 -> up.send(0x01, new Buf.Out().str(Chat.clientChat(Buf.readStr16(in, 256))).done());
@@ -829,6 +946,7 @@ final class Translator {
                     up.send(0x02, new Buf.Out().int32(target).byt(btn).done()); }
                 case 0x0A -> up.send(0x03, new Buf.Out().bool(in.readBoolean()).done());
                 case 0x0B -> { double x = in.readDouble(), y = in.readDouble(), st = in.readDouble(), z = in.readDouble(); boolean og = in.readBoolean();
+                    double[] fix = fixPosition(x, y, z); st += fix[1] - y; x = fix[0]; y = fix[1]; z = fix[2];
                     myX = x; myY = y; myZ = z;
                     if (++moves % 100 == 1) dbg(String.format("client pos %.2f %.2f (stance %.2f) %.2f ground=%s", x, y, st, z, og));
                     up.send(0x04, new Buf.Out().dbl(x).dbl(y).dbl(st).dbl(z).bool(og).done()); }
@@ -840,13 +958,14 @@ final class Translator {
                         if (!six && vehicle >= 0) steer(x, z, yaw);
                         break;
                     }
+                    double[] fix = fixPosition(x, y, z); st += fix[1] - y; x = fix[0]; y = fix[1]; z = fix[2];
                     myX = x; myY = y; myZ = z;
                     if (++moves % 100 == 1) dbg(String.format("client pos+look %.2f %.2f (stance %.2f) %.2f", x, y, st, z));
                     up.send(0x06, new Buf.Out().dbl(x).dbl(y).dbl(st).dbl(z).flt(in.readFloat()).flt(in.readFloat()).bool(in.readBoolean()).done()); }
                 case 0x0E -> { int st = in.readUnsignedByte(), x = in.readInt(), y = in.readUnsignedByte(), z = in.readInt(), face = in.readUnsignedByte();
                     if (st == 5) dbg("release use item (bow) " + x + "," + y + "," + z + " face " + face);
                     if (st == 0 || st == 2) { digX = x; digY = y; digZ = z; lastDig = System.currentTimeMillis(); dbg("dig " + (st == 0 ? "start" : "finish") + " at " + x + "," + y + "," + z); }
-                    if (st == 2) checkBreak(x, y, z);
+                    if (st == 2 || (st == 0 && lastGameMode == 1)) checkBreak(x, y, z);   // creative breaks at once and sends only the start
                     up.send(0x07, new Buf.Out().byt(st).int32(x).byt(y).int32(z).byt(face).done());
                     if (st == 3 || st == 4) dropped(st == 3); }
                 case 0x0F -> { int px = in.readInt(), py = in.readUnsignedByte(), pz = in.readInt(), dir = in.readUnsignedByte();
@@ -871,12 +990,13 @@ final class Translator {
                 case 0x1B -> { if (cp == 22) { Buf.readFully(in, 18); break; }        // 1.0's unused position packet
                     if (!six) throw new IOException("0x1b from a 1.5 client");
                     up.send(0x0C, new Buf.Out().flt(in.readFloat()).flt(in.readFloat()).bool(in.readBoolean()).bool(in.readBoolean()).done()); }
-                case 0x65 -> { int wid = in.readByte(); chestified.remove(wid & 255); openWindows.remove(wid & 255); up.send(0x0D, new Buf.Out().byt(wid).done()); }
+                case 0x65 -> { int wid = in.readByte(); chestified.remove(wid & 255); openWindows.remove(wid & 255); enchanting.remove(wid & 255); up.send(0x0D, new Buf.Out().byt(wid).done()); }
                 case 0x66 -> { int wid = in.readByte(), sl = in.readShort(), btn = in.readByte(), act = in.readShort(), mode = in.readByte();
                     Buf.Out it = new Buf.Out(); clientSlot(in, it);
                     Chestified cw = chestified.get(wid & 255);
                     if (cw != null && sl >= 0) {
                         int server = cw.toServer(sl);
+                        if (server == PREV || server == NEXT) { cw.press(wid & 255, server == NEXT); cw.refresh(wid); break; }
                         if (server < 0) { cw.refresh(wid); break; }   // a filler or the info item: put everything back
                         sl = server;
                     }
@@ -886,8 +1006,10 @@ final class Translator {
                     int slot = in.readShort(); Buf.Out it = new Buf.Out(); clientSlot(in, it); byte[] item = it.done();
                     up.send(0x10, new Buf.Out().shrt(slot).bytes(item).done());
                     if (slot >= 0 && slot < 45) { inv[slot] = item; client.send(pk(0x67).byt(0).shrt(slot).bytes(item).done()); } }
-                case 0x6C -> up.send(0x11, new Buf.Out().byt(in.readByte()).byt(in.readByte()).done());
-                case 0x82 -> { Buf.Out o = new Buf.Out().int32(in.readInt()).shrt(in.readShort()).int32(in.readInt());
+                case 0x6C -> { int wid = in.readByte(); if (enchanting.contains(wid & 255)) enchantedAt = System.currentTimeMillis();
+                    up.send(0x11, new Buf.Out().byt(wid).byt(in.readByte()).done()); }
+                case 0x82 -> { signEdit = null;
+                    Buf.Out o = new Buf.Out().int32(in.readInt()).shrt(in.readShort()).int32(in.readInt());
                     for (int i = 0; i < 4; i++) o.str(Buf.readStr16(in, 64));
                     up.send(0x12, o.done()); }
                 case 0xCA -> { if (cp <= 29) {   // 1.2.5: invulnerable, flying, may fly, creative
@@ -992,21 +1114,36 @@ final class Translator {
      * has), shown as a chest: the block's slots first, then empty slots with an info item in the
      * last one, then the player's inventory.
      */
+    private static final int PREV = -2, NEXT = -3;
+
     private final class Chestified {
         final int container, rows;
         final byte[] info;
         final byte[][] items;
+        /**
+         * Stonecutter (2 slots) and loom (4, shared with the smithing table, which Via can't tell apart): the
+         * recipe or pattern is picked with a window button, which old clients have no way to press. Two items
+         * in the free slots press it: the next or previous one, from the first.
+         */
+        final boolean buttons;
+        /** The picked recipe or pattern, -1 for none; the input item it was picked for. */
+        int pick = -1, inputId = -1;
+        /** When "next" was pressed and no new result has come yet: past the last recipe the server ignores it. */
+        long nextAt;
 
         Chestified(int container, byte[] info) {
             this.container = container;
             this.rows = container / 9 + 1;
             this.info = info;
             this.items = new byte[rows * 9 + 36][];
+            this.buttons = container == 2 || container == 4;
         }
 
         int toChest(int server) { return server < container ? server : server - container + rows * 9; }
 
         int toServer(int chest) {
+            if (buttons && chest == rows * 9 - 3) return PREV;
+            if (buttons && chest == rows * 9 - 2) return NEXT;
             if (chest < container) return chest;
             if (chest < rows * 9) return -1;
             return chest - rows * 9 + container;
@@ -1016,9 +1153,38 @@ final class Translator {
             java.util.Arrays.fill(items, new byte[]{-1, -1});
             for (int i = 0; i < server.length; i++) { int c = toChest(i); if (c >= 0 && c < items.length) items[c] = server[i]; }
             items[rows * 9 - 1] = info;
+            if (buttons) {
+                items[rows * 9 - 3] = button("\u00a7e<< Previous", "\u00a77Picks the previous recipe", "\u00a77(stonecutter) or pattern (loom)");
+                items[rows * 9 - 2] = button("\u00a7eNext >>", "\u00a77Picks the next recipe", "\u00a77(stonecutter) or pattern (loom)");
+            }
             Buf.Out o = pk(0x68).byt(wid).shrt(items.length);
             for (byte[] item : items) o.bytes(item);
             return o.done();
+        }
+
+        /** A server slot changed: a new kind of input clears the pick, a result answers a "next". */
+        void slotChanged(int server, byte[] item) {
+            if (!buttons) return;
+            if (server == 0) {
+                int id = item.length >= 2 ? (item[0] << 8 | item[1] & 255) : -1;
+                if (id != inputId) { inputId = id; pick = -1; nextAt = 0; }
+            }
+            if (server == container - 1 && item.length >= 2 && (item[0] << 8 | item[1] & 255) >= 0) nextAt = 0;
+        }
+
+        void press(int wid, boolean next) throws IOException {
+            pick = next ? pick + 1 : Math.max(0, pick - 1);
+            nextAt = next ? System.currentTimeMillis() : 0;
+            up.send(0x11, new Buf.Out().byt(wid).byt(pick).done());
+        }
+
+        /** "Next" past the last recipe changed nothing: start again from the first. */
+        void tick(int wid) throws IOException {
+            if (nextAt == 0 || System.currentTimeMillis() - nextAt < 400) return;
+            nextAt = 0;
+            if (pick <= 0) return;
+            pick = 0;
+            up.send(0x11, new Buf.Out().byt(wid).byt(0).done());
         }
 
         void refresh(int wid) throws IOException {
@@ -1032,6 +1198,9 @@ final class Translator {
     private final Map<Integer, Opening> pendingOpen = new ConcurrentHashMap<>();
     private final Map<Integer, Chestified> chestified = new ConcurrentHashMap<>();
     private final java.util.Set<Integer> openWindows = ConcurrentHashMap.newKeySet();
+    /** Open enchanting tables, and when an enchant button was last pressed. */
+    private final java.util.Set<Integer> enchanting = ConcurrentHashMap.newKeySet();
+    private volatile long enchantedAt;
 
     /** Container slots each old window type has; -1 when this client has no such window. */
     private int slotsOf(int type) {
@@ -1076,6 +1245,29 @@ final class Translator {
         client.send(o.done());
     }
 
+    /**
+     * Enchanting tables want lapis since 1.8, and Via hides that slot from 1.7 (and so from old clients). A
+     * shift-click on lapis in the inventory puts it there, so do that for the player when the table opens;
+     * the server gives it back when the table closes.
+     */
+    private void autoLapis(int wid, byte[][] items) throws IOException {
+        for (int i = 1; i < items.length && i <= 36; i++) {
+            byte[] it = items[i];
+            if (it == null || it.length < 5) continue;
+            int id = (it[0] & 255) << 8 | it[1] & 255, damage = (it[3] & 255) << 8 | it[4] & 255;
+            if (id != 351 || damage != 4) continue;
+            up.send(0x0E, new Buf.Out().byt(wid).shrt(i).byt(0).shrt(-1000).byt(1).shrt(-1).done());
+            dbg("lapis from slot " + i + " put in the enchanting table");
+            return;
+        }
+    }
+
+    /** An arrow named as a button, in the client's slot format. */
+    private static byte[] button(String name, String... lore) {
+        byte[] nbt = Nbt.named(name, java.util.List.of(lore));
+        return new Buf.Out().shrt(262).byt(1).shrt(0).shrt(nbt.length).bytes(nbt).done();
+    }
+
     /** A paper that tells what the chest's slots are, in the client's slot format. */
     private byte[] infoItem(Opening op, int container) {
         List<String> lore = new ArrayList<>();
@@ -1086,11 +1278,11 @@ final class Translator {
         if (op != null && op.type() == 11) { lore.add("\u00a7f1: saddle, 2: armor"); lore.add("\u00a7frest: the horse's chest"); }
         else if (t.contains("crafter") || (op != null && op.type() == 10 && container == 10)) { lore.add("\u00a7f1-9: crafting grid"); lore.add("\u00a7f10: result"); }
         else if (op != null && op.type() == 9) lore.add("\u00a7f1-5: hopper");
-        else if (op == null && container == 4) { lore.add("\u00a7fSmithing: 1 template, 2 item,"); lore.add("\u00a7f3 material, 4 result"); lore.add("\u00a7fLoom: 1 banner, 2 dye,"); lore.add("\u00a7f3 pattern, 4 result"); lore.add("\u00a7c(the pattern can't be picked)"); }
-        else if (op == null && container == 2) { lore.add("\u00a7f1: input, 2: result"); lore.add("\u00a7c(the recipe can't be picked)"); }
+        else if (op == null && container == 4) { lore.add("\u00a7fSmithing: 1 template, 2 item,"); lore.add("\u00a7f3 material, 4 result"); lore.add("\u00a7fLoom: 1 banner, 2 dye,"); lore.add("\u00a7f3 pattern, 4 result"); lore.add("\u00a7fArrows: pick the pattern"); }
+        else if (op == null && container == 2) { lore.add("\u00a7f1: input, 2: result"); lore.add("\u00a7fArrows: pick the recipe"); }
         else lore.add("\u00a7f1-" + container + ": the block's slots");
         lore.add("\u00a77This paper and the empty");
-        lore.add("\u00a77slots next to it do nothing.");
+        lore.add("\u00a77slots do nothing.");
         byte[] nbt = Nbt.named("\u00a7eWhat goes where", lore);
         return new Buf.Out().shrt(339).byt(1).shrt(0).shrt(nbt.length).bytes(nbt).done();
     }

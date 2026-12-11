@@ -30,7 +30,7 @@ public class TestClient152 {
     static boolean spawned, placed, opened, closed, cleared; static int drops; static long openedAt; static int lastClick; static boolean chestPlaced; static int kicks; static int rideTicks, teleports; static long lastRide; static boolean movedAfter;
     static long chatAt;
     static final java.util.Set<Integer> maps = new java.util.HashSet<>(); static int mapPackets;
-    static int openWid = -1, action = 0, mobEid = 0, hits = 0; static long hitAt;
+    static boolean dug; static Object[] editor; static java.util.Map<String, String[]> signs = new java.util.HashMap<>(); static int moved = 0; static int uses = 0; static int openWid = -1, action = 0, mobEid = 0, hits = 0; static long hitAt;
     static java.util.List<Integer> clicks = new java.util.ArrayList<>(java.util.Arrays.stream(System.getenv().getOrDefault("CLICKS", "").split(",")).filter(x -> !x.isEmpty()).map(Integer::valueOf).toList());
     static int proto = Integer.parseInt(System.getenv().getOrDefault("PROTO", "61"));
     static boolean six() { return proto >= 73; }
@@ -149,6 +149,18 @@ public class TestClient152 {
                     out.writeByte(0x13); out.writeInt(0); out.writeByte(2); out.flush();
                     chestPlaced = true; System.out.println("PLACED CHEST sneaking on " + System.getenv("PLACECHEST"));
                 }
+                // MOVES=startMs;x,y,z;x,y,z...: send one position every 100 ms from startMs after joining
+                if (chatted && System.getenv("MOVES") != null) { String[] mv = System.getenv("MOVES").split(";"); long t = System.currentTimeMillis() - chatAt - Long.parseLong(mv[0]);
+                    if (t >= 0 && moved < mv.length - 1 && t >= moved * 100L) { String[] c = mv[moved + 1].split(","); double x = Double.parseDouble(c[0]), y = Double.parseDouble(c[1]), z = Double.parseDouble(c[2]);
+                        out.writeByte(0x0B); out.writeDouble(x); out.writeDouble(y); out.writeDouble(y + 1.62); out.writeDouble(z); out.writeBoolean(true); out.flush(); moved++; System.out.println("MOVE " + x + " " + y + " " + z); } }
+                // DIG=startMs;x,y,z: one dig start there (creative breaks with just that), like a creative left click
+                if (chatted && !dug && System.getenv("DIG") != null) { String[] dg = System.getenv("DIG").split(";"); if (System.currentTimeMillis() - chatAt > Long.parseLong(dg[0])) { String[] c = dg[1].split(",");
+                    out.writeByte(0x0E); out.writeByte(0); out.writeInt(Integer.parseInt(c[0])); out.writeByte(Integer.parseInt(c[1])); out.writeInt(Integer.parseInt(c[2])); out.writeByte(1); out.flush(); dug = true; System.out.println("DIG " + dg[1]); } }
+                // USE=n: start using the held item (eat) n times, 2 s apart, 3 s after joining
+                if (chatted && System.getenv("USE") != null && uses < Integer.parseInt(System.getenv("USE")) && System.currentTimeMillis() - chatAt > 3000 + uses * 2000L) {
+                    out.writeByte(0x0F); out.writeInt(-1); out.writeByte(255); out.writeInt(-1); out.writeByte(255); out.writeShort(-1); out.writeByte(0); out.writeByte(0); out.writeByte(0); out.flush();
+                    uses++; System.out.println("USE " + uses + " at " + (System.currentTimeMillis() - chatAt));
+                }
                 // CHEST=x,y,z: right-click that block 3 s after joining (CLICKS then picks slots in the window it opens)
                 if (chatted && !opened && System.getenv("CHEST") != null && System.currentTimeMillis() - chatAt > 3000) {
                     String[] c = System.getenv("CHEST").split(",");
@@ -157,10 +169,12 @@ public class TestClient152 {
                     System.out.println("RIGHT-CLICK " + System.getenv("CHEST"));
                     opened = true; openedAt = System.currentTimeMillis();
                 }
+                if (opened && openWid > 0 && !clicks.isEmpty() && clicks.get(0) >= 1000 && System.currentTimeMillis() - openedAt > 1000 * (lastClick + 1)) { int bt = clicks.remove(0) - 1000; lastClick++;   // 1000+n: window button n (0x6C)
+                    out.writeByte(0x6C); out.writeByte(openWid); out.writeByte(bt); out.flush(); System.out.println("BUTTON " + openWid + " " + bt); }
                 if (opened && openWid > 0 && !clicks.isEmpty() && System.currentTimeMillis() - openedAt > 1000 * (lastClick + 1)) { int c = clicks.remove(0); lastClick++; System.out.println("CLICK " + openWid + " slot " + c);
                     out.writeByte(0x66); out.writeByte(openWid); out.writeShort(Math.abs(c) == 999 ? 0 : Math.abs(c)); out.writeByte(0); out.writeShort(++action); out.writeByte(c < 0 ? 1 : 0); out.writeShort(-1); out.flush(); }
-                if (opened && openWid > 0 && clicks.isEmpty() && !closed && System.currentTimeMillis() - openedAt > 3000) {
-                    out.writeByte(0x65); out.writeByte(openWid); out.flush(); System.out.println("CLOSE SENT " + openWid); closed = true;
+                if (opened && openWid > 0 && clicks.isEmpty() && !closed && System.currentTimeMillis() - openedAt > Long.parseLong(System.getenv().getOrDefault("KEEPOPEN", "3000"))) {
+                    out.writeByte(0x65); out.writeByte(openWid); out.flush(); System.out.println((System.currentTimeMillis() - chatAt) + " CLOSE SENT " + openWid); closed = true;
                 }
             }
             out.writeByte(0xFF); wstr("Quitting"); out.flush();
@@ -189,7 +203,7 @@ public class TestClient152 {
                 else { out.writeByte(0x09); out.writeByte(0); out.writeByte(1); out.writeByte(0); out.writeShort(128); out.writeLong(0); if (proto == 23) wstr("default"); }
                 out.flush(); } }
             case 0x09 -> { cols.clear(); if (proto < 28) { dimension = in.readByte(); skip(12); if (proto == 23) str(in); } else { dimension = in.readInt(); skip(4); str(in); } System.out.println("RESPAWN " + dimension); }
-            case 0x0D -> { px = in.readDouble(); double eye = in.readDouble(); py = in.readDouble(); pz = in.readDouble(); if (py < 0) problems.add("teleported to y=" + Math.round(py) + " (old clients see only 0-255)"); float yaw = in.readFloat(), pitch = in.readFloat(); boolean tg = in.readBoolean(); if (System.getenv("ECHO") != null) { out.writeByte(0x0D); out.writeDouble(px); out.writeDouble(py); out.writeDouble(eye); out.writeDouble(pz); out.writeFloat(yaw); out.writeFloat(pitch); out.writeBoolean(tg); out.flush(); teleports++; }
+            case 0x0D -> { px = in.readDouble(); double eye = in.readDouble(); py = in.readDouble(); pz = in.readDouble(); if (System.getenv("MOVES") != null) System.out.println("SERVER TP " + px + " " + py + " " + pz); if (py < 0) problems.add("teleported to y=" + Math.round(py) + " (old clients see only 0-255)"); float yaw = in.readFloat(), pitch = in.readFloat(); boolean tg = in.readBoolean(); if (System.getenv("ECHO") != null) { out.writeByte(0x0D); out.writeDouble(px); out.writeDouble(py); out.writeDouble(eye); out.writeDouble(pz); out.writeFloat(yaw); out.writeFloat(pitch); out.writeBoolean(tg); out.flush(); teleports++; }
                 if (Math.abs(eye - py - 1.62) > 0.01) problems.add("0x0D stance/y mismatch");
                 out.writeByte(0x0D); out.writeDouble(px); out.writeDouble(py); out.writeDouble(py + 1.62); out.writeDouble(pz); out.writeFloat(yaw); out.writeFloat(pitch); out.writeBoolean(true); out.flush();
                 spawned = true; }
@@ -215,7 +229,11 @@ public class TestClient152 {
             case 0x26 -> { int se = in.readInt(); int st = in.readByte(); if (System.getenv("ATTACK") != null && se == mobEid) System.out.println("STATUS " + se + " = " + st); }
             case 0x27 -> skip(six() ? 9 : 8);
             case 0x2C -> { if (!six()) throw new IOException("0x2C sent to 1.5.2"); in.readInt(); int n = in.readInt(); for (int i = 0; i < n; i++) { str(in); in.readDouble(); if (proto >= 74) { int m = in.readShort(); skip(m * 25); } } }
-            case 0x85 -> { if (proto < 74) throw new IOException("0x85 sent to an old client"); skip(13); }
+            case 0x85 -> { if (proto < 74) throw new IOException("0x85 sent to an old client"); in.readByte(); int sx = in.readInt(), sy = in.readInt(), sz = in.readInt();
+                String[] ls = signs.getOrDefault(sx + "," + sy + "," + sz, new String[]{"", "", "", ""}); if (System.getenv("SIGNREPLY") != null) ls = System.getenv("SIGNREPLY").split("[|]", -1);
+                System.out.println((System.currentTimeMillis() - chatAt) + " SIGN EDITOR " + sx + "," + sy + "," + sz + " reply " + String.join(" | ", ls));
+                if (System.getenv("SIGNWAIT") != null) { editor = new Object[]{sx, sy, sz, ls}; break; }   // a real 1.6 client waits for Done or a close
+                out.writeByte(0x82); out.writeInt(sx); out.writeShort(sy); out.writeInt(sz); for (int i = 0; i < 4; i++) wstr(i < ls.length ? ls[i] : ""); out.flush(); }
             case 0x28 -> { in.readInt(); if (meta() == 0) problems.add("0x28 with empty metadata"); }
             case 0x29 -> { in.readInt(); int e = in.readByte(); if (e < 1 || e > (six() ? 23 : 20)) problems.add("effect " + e); skip(3); }
             case 0x2A -> { in.readInt(); in.readByte(); }
@@ -243,15 +261,17 @@ public class TestClient152 {
             case 0x46 -> skip(2);
             case 0x47 -> skip(17);
             case 0x64 -> { openWid = in.readUnsignedByte(); int t = in.readUnsignedByte(); String ti = str(in); System.out.println("OPEN " + openWid + " type " + t + " " + ti.replaceAll("§.", "")); if (four() && t > 8) problems.add("window type " + t); skip(four() ? 1 : 2); if (six() && t == 11) in.readInt(); }
-            case 0x65 -> System.out.println("CLOSE " + in.readUnsignedByte());
-            case 0x67 -> { int w = in.readByte(); int sl = in.readShort(); String it = slot(); if (System.getenv("CHEST") != null || System.getenv("CLEAR") != null || System.getenv("DROP") != null) System.out.println("SET SLOT w" + w + " #" + sl + " = " + it); }
+            case 0x65 -> { System.out.println("CLOSE " + in.readUnsignedByte()); if (editor != null) { String[] ls = (String[]) editor[3]; System.out.println("SIGN EDITOR CLOSED, sending lines");
+                out.writeByte(0x82); out.writeInt((Integer) editor[0]); out.writeShort((Integer) editor[1]); out.writeInt((Integer) editor[2]); for (int i = 0; i < 4; i++) wstr(i < ls.length ? ls[i] : ""); out.flush(); editor = null; } }
+            case 0x67 -> { int w = in.readByte(); int sl = in.readShort(); String it = slot(); if (System.getenv("CHEST") != null || System.getenv("CLEAR") != null || System.getenv("DROP") != null || System.getenv("USE") != null) System.out.println((System.getenv("USE") != null ? (System.currentTimeMillis() - chatAt) + " " : "") + "SET SLOT w" + w + " #" + sl + " = " + it); }
             case 0x68 -> { int w = in.readUnsignedByte(); int n = in.readShort(); StringBuilder sb = new StringBuilder(); for (int i = 0; i < n; i++) { String it = slot(); if (!it.equals("-")) sb.append(" #").append(i).append("=").append(it); }
                 if (System.getenv("CHEST") != null || System.getenv("SLOTS") != null) System.out.println("ITEMS w" + w + " (" + n + " slots):" + sb);
 }
             case 0x69 -> skip(5);
             case 0x6A -> { int w = in.readUnsignedByte(); int act = in.readShort(); boolean ok = in.readBoolean(); if (System.getenv("CHEST") != null) System.out.println("CONFIRM w" + w + " action " + act + " " + (ok ? "accepted" : "REJECTED")); }
             case 0x6B -> { skip(2); slot(); }
-            case 0x82 -> { skip(10); for (int i = 0; i < 4; i++) if (str(in).length() > 15) problems.add("sign line > 15"); }
+            case 0x82 -> { int sx = in.readInt(), sy = in.readShort(), sz = in.readInt(); String[] ls = new String[4]; for (int i = 0; i < 4; i++) { ls[i] = str(in); if (ls[i].length() > 15) problems.add("sign line > 15"); }
+                signs.put(sx + "," + sy + "," + sz, ls); if (System.getenv("SIGNREPLY") != null || System.getenv("SIGNS") != null) System.out.println("SIGN " + sx + "," + sy + "," + sz + " = " + String.join(" | ", ls)); }
             case 0x83 -> { in.readShort(); maps.add((int) in.readShort()); byte[] md = bytes(proto < 49 ? in.readUnsignedByte() : in.readUnsignedShort()); mapPackets++;
                 if (md.length > 3 && md[0] == 0) for (int i = 3; i < md.length; i++) if ((md[i] & 255) >> 2 > 13) { problems.add("map color " + ((md[i] & 255) >> 2) + " (old clients know 0-13, crashes them)"); break; } }
             case 0x84 -> { if (proto < 28) throw new IOException("0x84 sent to " + proto); if ((proto == 29 || proto == 28)) { skip(23); break; } skip(11); int n = in.readShort(); if (n > 0) skip(n); }
@@ -295,6 +315,10 @@ public class TestClient152 {
                 int bid = d[off + k * 4096 + idx] & 0xFF, mv = d[off + n * 4096 + k * 2048 + (idx >> 1)]; mv = (idx & 1) == 0 ? mv & 15 : mv >> 4 & 15;
                 System.out.println("PEEK " + q + " = " + bid + ":" + mv);
             }
+            String dy = System.getenv("DUMPY");
+            if (dy != null && m.length > 2) for (String ys : dy.split(",")) { int y = Integer.parseInt(ys); if ((m[0] >> (y >> 4) & 1) == 0) continue; int sec = Integer.bitCount(m[0] & ((1 << (y >> 4)) - 1));
+                for (int bz = 0; bz < 16; bz++) for (int bx = 0; bx < 16; bx++) { int idx = (y & 15) << 8 | bz << 4 | bx; int id = d[off + sec * 4096 + idx] & 0xFF; if (id == 0) continue; int mb = d[off + n * 4096 + sec * 2048 + idx / 2] & 0xFF; int meta = (idx & 1) == 0 ? mb & 15 : mb >> 4;
+                    System.out.println("DUMP " + (m[2] * 16 + bx) + "," + y + "," + (m[3] * 16 + bz) + " = " + id + ":" + meta); } }
             off += size;
         }
         if (off != d.length) problems.add("chunk data size " + d.length + " != " + off);

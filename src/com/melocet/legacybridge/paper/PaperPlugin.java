@@ -40,6 +40,8 @@ public final class PaperPlugin extends JavaPlugin implements Listener, Platform 
 
     /** Joins chests old players place side by side, as their game shows them. */
     private final Chests chests = new Chests();
+    /** The server's block shapes around old players, for the bridge. */
+    private final Shapes shapes = new Shapes(chests.old);
 
 
     private static final Key GATE = Key.key("legacybridge", "gate");
@@ -89,8 +91,10 @@ public final class PaperPlugin extends JavaPlugin implements Listener, Platform 
         bridge = b;
         Bukkit.getPluginManager().registerEvents(this, this);
         Bukkit.getPluginManager().registerEvents(chests, this);
+        Bukkit.getScheduler().runTaskTimer(this, shapes, 1, 1);
         b.start();
         getLogger().info("Old clients (" + b.versions() + ") can join on the server port");
+        new org.bstats.bukkit.Metrics(this, 35977);   // bStats: anonymous usage numbers, off in plugins/bStats/config.yml
     }
 
     @Override
@@ -140,6 +144,11 @@ public final class PaperPlugin extends JavaPlugin implements Listener, Platform 
     @Override
     public boolean onlineMode() {
         return Bukkit.getOnlineMode();
+    }
+
+    @Override
+    public double[][] serverBoxes(String player, int x, int y, int z) {
+        return shapes.at(player, x, y, z);
     }
 
     @Override
