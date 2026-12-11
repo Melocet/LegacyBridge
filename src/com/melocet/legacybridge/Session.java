@@ -46,6 +46,39 @@ final class Session implements Runnable {
     static final java.util.Map<String, Integer> LAST_PROTOCOL = java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<>(256, 0.75f, true) {
         @Override protected boolean removeEldestEntry(java.util.Map.Entry<String, Integer> e) { return size() > 5000; }
     });
+    /**
+     * The last 1.4/1.5 list ping from each IP: when it came and which protocol it was answered with.
+     * A list that got the wrong one shows the version text ("Press Refresh"); pressing Refresh pings
+     * again, and a ping 0.5 to 30 s after the last one gets the next 1.4/1.5 protocol, so a few presses
+     * find the player's own. Pings closer together are one list pinging several entries.
+     */
+    private static final java.util.Map<String, long[]> LIST_PINGS = java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<>(256, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(java.util.Map.Entry<String, long[]> e) { return size() > 5000; }
+    });
+    /** 1.4/1.5 protocols, most played first: 1.5.2, 1.4.7, 1.4.2, 1.5.1, 1.4.5. */
+    private static final int[] LIST_ORDER = {61, 51, 47, 60, 49};
+    static final String LIST_HINT = "Press Refresh";
+
+    /** The protocol to answer a 1.4/1.5 list ping from this IP with. */
+    private static int listAnswer(String ip, java.util.function.IntPredicate ok) {
+        java.util.List<Integer> order = new java.util.ArrayList<>();
+        for (int p : LIST_ORDER) if (ok.test(p)) order.add(p);
+        if (order.isEmpty()) return PROTOCOL_1_5_2;
+        long now = System.currentTimeMillis();
+        long[] last = LIST_PINGS.get(ip);
+        int answer;
+        if (last != null && now - last[0] < 500) {
+            return (int) last[1];                     // the same list pinging another entry: same answer, same clock
+        } else if (last != null && now - last[0] <= 30_000 && order.contains((int) last[1])) {
+            answer = order.get((order.indexOf((int) last[1]) + 1) % order.size());
+        } else {
+            int known = LAST_PROTOCOL.getOrDefault(ip, PROTOCOL_1_5_2);
+            answer = order.contains(known) ? known : order.get(0);
+        }
+        LIST_PINGS.put(ip, new long[]{now, answer});
+        return answer;
+    }
+
     /** The client's protocol, once known. */
     int protocol = PROTOCOL_1_5_2;
     private static final KeyPair KEYS;
@@ -116,8 +149,10 @@ final class Session implements Runnable {
         }
         if (first == -2) { oldPing(); return; }                                // a bare FE: 1.0 to 1.3
         if (first != 1) return;
+        boolean six = false;
         try {
             if (in.read() == 0xFA) {
+                six = true;
                 Buf.readStr16(in, 32);
                 in.readShort();
                 clientProto = in.readUnsignedByte();
@@ -126,7 +161,7 @@ final class Session implements Runnable {
             // nothing more came: a 1.4/1.5 ping
         }
         // answer with the client's own protocol when we speak it, so its list shows the server as compatible
-        if (clientProto == PROTOCOL_1_5_2) clientProto = LAST_PROTOCOL.getOrDefault(ip, PROTOCOL_1_5_2);
+        if (!six) clientProto = listAnswer(ip, SUPPORTED::containsKey);
         int answer = SUPPORTED.containsKey(clientProto) ? clientProto : PROTOCOL_1_5_2;
         Status s = bridge.status;
         String motd = Chat.strip(s.motd()).replace("\0", "");
@@ -135,7 +170,7 @@ final class Session implements Runnable {
         String colored = s.motd().replace("\0", "");
         String line = colored.length() <= 60 ? colored : motd;
         if (!bridge.legacyMotd.isBlank()) line = bridge.legacyMotd.replace("\0", "");
-        String reply = "§1\0" + answer + "\0" + RANGE + "\0" + line + "\0" + s.online() + "\0" + s.max();
+        String reply = "§1\0" + answer + "\0" + (six ? RANGE : LIST_HINT) + "\0" + line + "\0" + s.online() + "\0" + s.max();
         writeKick(reply);
     }
 
@@ -158,7 +193,7 @@ final class Session implements Runnable {
             kick(protocol < 47 ? "Outdated client! Please use 1.4.2 or newer" : "Please use 1.4.2, 1.4.5, 1.4.7, 1.5.2, 1.6.x or 1.7 and newer");
             return;
         }
-        if (protocol >= 47 && protocol < 73) LAST_PROTOCOL.put(ip, protocol);
+        if (protocol >= 47 && protocol < 73) { LAST_PROTOCOL.put(ip, protocol); LIST_PINGS.remove(ip); }
         if (!name.matches("[A-Za-z0-9_]{1,16}")) { kick("Invalid username"); return; }
 
         // 0xFD encryption request

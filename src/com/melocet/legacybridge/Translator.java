@@ -115,6 +115,25 @@ final class Translator {
 
     private static Buf.Out pk(int id) { return new Buf.Out().byt(id); }
 
+    /** Where the server opened a sign editor (1.6.2+), until the client sends the sign back. */
+    private int[] signEdit;
+    private boolean closeSign;
+    private long signEditAt;
+
+    /**
+     * The sign under an open editor was taken away. Modern clients close the editor then (servers use
+     * that: a mod check opens a sign only one player sees and removes it), 1.6 doesn't and keeps it on
+     * screen. A close window does it: the editor closes and sends its lines, like a modern client.
+     */
+    private boolean signGone(int x, int y, int z, int block) {
+        if (signEdit != null && System.currentTimeMillis() - signEditAt > 30000) signEdit = null;   // long done, or never answered
+        if (signEdit == null || signEdit[0] != x || signEdit[1] != y || signEdit[2] != z) return false;
+        int id = block >> 4;
+        if (id == 63 || id == 68) return false;
+        signEdit = null;
+        return true;
+    }
+
     private int blk(int id, int meta) {
         int r = Remap.block(id, meta, six);
         if (four) r = Remap.block14(r, proto);
@@ -302,7 +321,9 @@ final class Translator {
                     int rb = carpet(blk >> 4, blk(blk >> 4, blk & 15), cx * 16 + (pos >> 12), pos & 255, cz * 16 + (pos >> 8 & 15));
                     known(cx * 16 + (pos >> 12), pos & 255, cz * 16 + (pos >> 8 & 15), rb);
                     o.shrt(pos).shrt(rb);
+                    if (signGone(cx * 16 + (pos >> 12), pos & 255, cz * 16 + (pos >> 8 & 15), rb)) closeSign = true;
                 }
+                if (closeSign) { closeSign = false; client.send(o.done()); client.send(pk(0x65).byt(0).done()); return null; }
                 return o.done();
             }
             case 0x23: { int x = b.readInt(); int y = b.readUByte(); int z = b.readInt(); int blk = b.readVarInt(); int meta = b.readUByte();
@@ -310,7 +331,10 @@ final class Translator {
                 int r = carpet(blk, blk(blk, meta), x, y, z);
                 known(x, y, z, r);
                 placeSound(x, y, z, r >> 4);
-                return pk(0x35).int32(x).byt(y).int32(z).shrt(r >> 4).byt(r & 15).done(); }
+                byte[] change = pk(0x35).int32(x).byt(y).int32(z).shrt(r >> 4).byt(r & 15).done();
+                if (!signGone(x, y, z, r)) return change;
+                client.send(change);
+                return pk(0x65).byt(0).done(); }
             case 0x24: { int x = b.readInt(); int y = b.readShort(); int z = b.readInt(); int b1 = b.readUByte(), b2 = b.readUByte(); int blk = b.readVarInt();
                 return pk(0x36).int32(x).shrt(y).int32(z).byt(b1).byt(b2).shrt(blk(blk, 0) >> 4).done(); }
             case 0x25: return pk(0x37).int32(b.readVarInt()).int32(b.readInt()).int32(b.readInt()).int32(b.readInt()).byt(b.readByte()).done();
@@ -395,7 +419,10 @@ final class Translator {
                 Buf.Out o = pk(0x84).int32(x).shrt(y).int32(z).byt(action);
                 if (tag == null) o.shrt(-1); else o.shrt(tag.length).bytes(tag);
                 return o.done(); }
-            case 0x36: return sixTwo ? pk(0x85).byt(0).int32(b.readInt()).int32(b.readInt()).int32(b.readInt()).done() : null;   // up to 1.6.1 the client opens it itself
+            case 0x36: { int sx = b.readInt(), sy = b.readInt(), sz = b.readInt();
+                if (!sixTwo) return null;   // up to 1.6.1 the client opens it itself
+                signEdit = new int[]{sx, sy, sz}; signEditAt = System.currentTimeMillis();
+                return pk(0x85).byt(0).int32(sx).int32(sy).int32(sz).done(); }
             case 0x37: return null;                                             // statistics
             case 0x38: return pk(0xC9).str16(cut(b.readString(), 16)).bool(b.readBool()).shrt(b.readShort()).done();
             case 0x39: { int flags = b.readByte(); float fly = b.readFloat(), walk = b.readFloat(); lastFly = fly; lastWalk = walk;
@@ -468,6 +495,63 @@ final class Translator {
             case 44, 126 -> (meta & 8) != 0;                                   // a top slab is a floor, a bottom one isn't
             default -> true;
         };
+    }
+
+    /**
+     * Where the client says the player is, moved out of what the server has solid there in the known
+     * cases where old clients see a block with another shape (or none): see carpetLift and clampOut.
+     */
+    private double[] fixPosition(double x, double y, double z) {
+        double lift = carpetLift(x, y, z);
+        double[] out = clampOut(x, y + lift, z);
+        return new double[]{out[0], y + lift, out[1]};
+    }
+
+    /**
+     * Where an old client stands lower than the server's block shapes say, the server pulls the player up
+     * on every step. 1.5.2 and older have no carpet (shown as a flat wooden pressure plate, meta 2): a
+     * player on one is 1/16 up. The eye in an end portal frame is wider now (4-12/16 against 5-11/16): a
+     * player on the frame whose box reaches over the modern eye stands on it, at the top of the block. A
+     * campfire comes as fire, which old clients walk through: the server has the player on top, 7/16 up.
+     */
+    private double carpetLift(double x, double y, double z) {
+        int by = (int) Math.floor(y);
+        double over = y - by;
+        if (over < -0.001) return 0;
+        for (double dx = -0.3; dx <= 0.3; dx += 0.6)
+            for (double dz = -0.3; dz <= 0.3; dz += 0.6) {
+                int bx = (int) Math.floor(x + dx), bz = (int) Math.floor(z + dz);
+                int b = blockAt(bx, by, bz);
+                if (!six && over < 0.0625 && b == (72 << 4 | 2)) return 0.0625 - over;
+                if (b >> 4 == 51 && over < 0.4375) return 0.4375 - over;   // a campfire, which Via shows as fire, is 7/16 high
+                // snow layers: the server collides at (layers - 1) / 8, 1.4/1.5 clients not at all below 4 layers
+                if (b >> 4 == 78 && over < (b & 7) / 8.0 - 0.001) return (b & 7) / 8.0 - over;
+                if (b >> 4 == 120 && (b & 4) != 0 && Math.abs(over - 0.8125) < 0.002
+                        && x + 0.3 > bx + 0.25 && x - 0.3 < bx + 0.75 && z + 0.3 > bz + 0.25 && z - 0.3 < bz + 0.75) return 1.0 - over;
+            }
+        return 0;
+    }
+
+    /**
+     * Anvils (and grindstones, which Via shows as anvils): 1.5.2 collides with an anvil using whatever bounds
+     * the last anvil it looked at had, so a player can walk up to 2/16 into one the server says is solid,
+     * and gets pulled back. Report the player outside the anvil's whole block instead. Chains come as iron
+     * bars, thinner than the chain: keep the player out of the chain's middle.
+     */
+    private double[] clampOut(double x, double y, double z) {
+        for (int by = (int) Math.floor(y); by <= (int) Math.floor(y + 1.79); by++)
+            for (int bx = (int) Math.floor(x - 0.3); bx <= (int) Math.floor(x + 0.3); bx++)
+                for (int bz = (int) Math.floor(z - 0.3); bz <= (int) Math.floor(z + 0.3); bz++) {
+                    int id = blockAt(bx, by, bz) >> 4;
+                    if ((id != 145 && id != 101) || y >= by + 0.999) continue;
+                    double lo = id == 145 ? 0 : 6.5 / 16, hi = id == 145 ? 1 : 9.5 / 16;   // iron bars: maybe a chain, 6.5-9.5/16 thick
+                    double w = x + 0.3 - (bx + lo), e = bx + hi - (x - 0.3), n = z + 0.3 - (bz + lo), sth = bz + hi - (z - 0.3);
+                    if (w <= 0 || e <= 0 || n <= 0 || sth <= 0) continue;
+                    double m = Math.min(Math.min(w, e), Math.min(n, sth));
+                    if (m > 0.25) continue;                       // deep inside: not a bounds mix-up, leave it to the server
+                    if (m == w) x -= w + 0.001; else if (m == e) x += e + 0.001; else if (m == n) z -= n + 0.001; else z += sth + 0.001;
+                }
+        return new double[]{x, z};
     }
 
     /** What the 1.5.2 client was last told is at a spot (chunk data + later updates), id << 4 | meta, or -1. */
@@ -829,6 +913,7 @@ final class Translator {
                     up.send(0x02, new Buf.Out().int32(target).byt(btn).done()); }
                 case 0x0A -> up.send(0x03, new Buf.Out().bool(in.readBoolean()).done());
                 case 0x0B -> { double x = in.readDouble(), y = in.readDouble(), st = in.readDouble(), z = in.readDouble(); boolean og = in.readBoolean();
+                    double[] fix = fixPosition(x, y, z); st += fix[1] - y; x = fix[0]; y = fix[1]; z = fix[2];
                     myX = x; myY = y; myZ = z;
                     if (++moves % 100 == 1) dbg(String.format("client pos %.2f %.2f (stance %.2f) %.2f ground=%s", x, y, st, z, og));
                     up.send(0x04, new Buf.Out().dbl(x).dbl(y).dbl(st).dbl(z).bool(og).done()); }
@@ -840,13 +925,14 @@ final class Translator {
                         if (!six && vehicle >= 0) steer(x, z, yaw);
                         break;
                     }
+                    double[] fix = fixPosition(x, y, z); st += fix[1] - y; x = fix[0]; y = fix[1]; z = fix[2];
                     myX = x; myY = y; myZ = z;
                     if (++moves % 100 == 1) dbg(String.format("client pos+look %.2f %.2f (stance %.2f) %.2f", x, y, st, z));
                     up.send(0x06, new Buf.Out().dbl(x).dbl(y).dbl(st).dbl(z).flt(in.readFloat()).flt(in.readFloat()).bool(in.readBoolean()).done()); }
                 case 0x0E -> { int st = in.readUnsignedByte(), x = in.readInt(), y = in.readUnsignedByte(), z = in.readInt(), face = in.readUnsignedByte();
                     if (st == 5) dbg("release use item (bow) " + x + "," + y + "," + z + " face " + face);
                     if (st == 0 || st == 2) { digX = x; digY = y; digZ = z; lastDig = System.currentTimeMillis(); dbg("dig " + (st == 0 ? "start" : "finish") + " at " + x + "," + y + "," + z); }
-                    if (st == 2) checkBreak(x, y, z);
+                    if (st == 2 || (st == 0 && lastGameMode == 1)) checkBreak(x, y, z);   // creative breaks at once and sends only the start
                     up.send(0x07, new Buf.Out().byt(st).int32(x).byt(y).int32(z).byt(face).done());
                     if (st == 3 || st == 4) dropped(st == 3); }
                 case 0x0F -> { int px = in.readInt(), py = in.readUnsignedByte(), pz = in.readInt(), dir = in.readUnsignedByte();
@@ -887,7 +973,8 @@ final class Translator {
                     up.send(0x10, new Buf.Out().shrt(slot).bytes(item).done());
                     if (slot >= 0 && slot < 45) { inv[slot] = item; client.send(pk(0x67).byt(0).shrt(slot).bytes(item).done()); } }
                 case 0x6C -> up.send(0x11, new Buf.Out().byt(in.readByte()).byt(in.readByte()).done());
-                case 0x82 -> { Buf.Out o = new Buf.Out().int32(in.readInt()).shrt(in.readShort()).int32(in.readInt());
+                case 0x82 -> { signEdit = null;
+                    Buf.Out o = new Buf.Out().int32(in.readInt()).shrt(in.readShort()).int32(in.readInt());
                     for (int i = 0; i < 4; i++) o.str(Buf.readStr16(in, 64));
                     up.send(0x12, o.done()); }
                 case 0xCA -> { if (cp <= 29) {   // 1.2.5: invulnerable, flying, may fly, creative

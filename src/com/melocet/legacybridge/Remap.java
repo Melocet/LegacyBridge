@@ -30,7 +30,7 @@ final class Remap {
             case 162: id = 17; meta &= 0xC; break;                           // log2
             case 163: case 164: id = 53; break;                              // acacia, dark oak stairs
             case 170: id = 35; meta = 4; break;                              // hay bale -> yellow wool
-            case 171: id = 72; meta = 0; break;                              // carpet -> wooden pressure plate (thin)
+            case 171: id = 72; meta = 2; break;                              // carpet -> wooden pressure plate (thin); meta 2 looks unpressed and marks it a carpet
             case 172: id = 82; meta = 0; break;                              // hardened clay -> clay
             case 173: id = 49; meta = 0; break;                              // coal block -> obsidian
             case 174: id = 79; meta = 0; break;                              // packed ice
