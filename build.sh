@@ -4,7 +4,7 @@
 # libraries): VELOCITY=... PAPER=... override them.
 set -euo pipefail
 cd "$(dirname "$0")"
-VERSION=1.0.0
+VERSION=1.1.0
 JDK=${JDK:-/c/we/jdk-25.0.4.1+1/bin}
 VELOCITY=${VELOCITY:-/c/we/stage-proxy-bot/velocity.jar}
 PAPER=${PAPER:-/c/we/t264/Creative}
