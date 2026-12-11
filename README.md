@@ -48,12 +48,12 @@ You need Java 21 or newer, and **ViaVersion, ViaBackwards and ViaRewind** on the
 
 ### Paper (no proxy)
 
-1. Put `LegacyBridge-1.1.0.jar`, `ViaVersion`, `ViaBackwards` and `ViaRewind` in `plugins/`.
+1. Put `LegacyBridge-1.2.0.jar`, `ViaVersion`, `ViaBackwards` and `ViaRewind` in `plugins/`.
 2. Restart the server.
 
 ### Velocity
 
-1. Put `LegacyBridge-1.1.0.jar`, `ViaVersion`, `ViaBackwards` and `ViaRewind` in the **proxy's** `plugins/`. The backends need nothing new.
+1. Put `LegacyBridge-1.2.0.jar`, `ViaVersion`, `ViaBackwards` and `ViaRewind` in the **proxy's** `plugins/`. The backends need nothing new.
 2. Restart the proxy.
 
 Velocity needs the Via plugins on the proxy itself: with modern forwarding it turns away clients older than 1.13, and it can't pass a 1.7.2 client on to the backends without them.
